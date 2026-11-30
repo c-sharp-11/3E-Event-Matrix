@@ -1,0 +1,11 @@
+{
+  "suite": "V9",
+  "baseline": "3e-event-matrix.moz",
+  "sha256": "a5e5e57ed052d096ed8bcb7244af5e69946f4ca7cfb306bfb4551a57b1490b0c",
+  "regression_tests": 647,
+  "regression_builds": 34,
+  "mutation_builds": 13,
+  "max_regression_lines": 2543,
+  "external_test_steps": 50,
+  "execution_status": "Generated; final regression and mutation execution pending"
+}

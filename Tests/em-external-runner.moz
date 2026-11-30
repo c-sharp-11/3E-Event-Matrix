@@ -1,0 +1,179 @@
+// 3E Event Matrix - External MIDI Runner V9
+@OnLoad
+    ShowLayout 2
+    LabelPads {External MIDI Tests}
+    running = NO
+    selected = 0
+    SetTimerInterval 100
+    LabelPad 0, {Transparent}
+    first[0] = 0
+    lengths[0] = 16
+    testData[0] = [144, 60, 100, 1, 144, 60, 100, 0, 0, 0]
+    testData[10] = [128, 60, 0, 1, 128, 60, 0, 0, 0, 0]
+    testData[20] = [159, 127, 127, 1, 159, 127, 127, 0, 0, 0]
+    testData[30] = [143, 127, 0, 1, 143, 127, 0, 0, 0, 0]
+    testData[40] = [176, 20, 0, 1, 176, 20, 0, 0, 0, 0]
+    testData[50] = [176, 20, 64, 1, 176, 20, 64, 0, 0, 0]
+    testData[60] = [191, 119, 127, 1, 191, 119, 127, 0, 0, 0]
+    testData[70] = [192, 0, 0, 1, 192, 0, 0, 0, 0, 0]
+    testData[80] = [207, 127, 0, 1, 207, 127, 0, 0, 0, 0]
+    testData[90] = [160, 60, 100, 1, 160, 60, 100, 0, 0, 0]
+    testData[100] = [208, 64, 0, 1, 208, 64, 0, 0, 0, 0]
+    testData[110] = [224, 0, 0, 1, 224, 0, 0, 0, 0, 0]
+    testData[120] = [224, 127, 63, 1, 224, 127, 63, 0, 0, 0]
+    testData[130] = [224, 0, 64, 1, 224, 0, 64, 0, 0, 0]
+    testData[140] = [224, 1, 64, 1, 224, 1, 64, 0, 0, 0]
+    testData[150] = [239, 127, 127, 1, 239, 127, 127, 0, 0, 0]
+    LabelPad 1, {Filter}
+    first[1] = 16
+    lengths[1] = 7
+    testData[160] = [176, 60, 100, 1, 176, 60, 100, 0, 0, 0]
+    testData[170] = [176, 61, 100, 0, 0, 0, 0, 0, 0, 0]
+    testData[180] = [176, 62, 100, 1, 176, 62, 100, 0, 0, 0]
+    testData[190] = [176, 61, 100, 0, 0, 0, 0, 0, 0, 0]
+    testData[200] = [144, 60, 100, 1, 144, 60, 100, 0, 0, 0]
+    testData[210] = [128, 60, 0, 1, 128, 60, 0, 0, 0, 0]
+    testData[220] = [192, 7, 0, 1, 192, 7, 0, 0, 0, 0]
+    LabelPad 2, {Layering}
+    first[2] = 23
+    lengths[2] = 4
+    testData[230] = [144, 60, 100, 2, 144, 60, 100, 145, 60, 100]
+    testData[240] = [144, 64, 100, 2, 144, 64, 100, 145, 64, 100]
+    testData[250] = [128, 64, 0, 2, 128, 64, 0, 129, 64, 0]
+    testData[260] = [128, 60, 0, 2, 128, 60, 0, 129, 60, 0]
+    LabelPad 3, {Hopping}
+    first[3] = 27
+    lengths[3] = 8
+    testData[270] = [144, 70, 100, 1, 145, 70, 100, 0, 0, 0]
+    testData[280] = [144, 71, 100, 1, 146, 71, 100, 0, 0, 0]
+    testData[290] = [128, 70, 0, 1, 129, 70, 0, 0, 0, 0]
+    testData[300] = [144, 72, 100, 1, 147, 72, 100, 0, 0, 0]
+    testData[310] = [128, 71, 0, 1, 130, 71, 0, 0, 0, 0]
+    testData[320] = [144, 73, 100, 1, 144, 73, 100, 0, 0, 0]
+    testData[330] = [128, 73, 0, 1, 128, 73, 0, 0, 0, 0]
+    testData[340] = [128, 72, 0, 1, 131, 72, 0, 0, 0, 0]
+    LabelPad 4, {Conversion}
+    first[4] = 35
+    lengths[4] = 7
+    testData[350] = [176, 20, 0, 1, 224, 0, 0, 0, 0, 0]
+    testData[360] = [176, 20, 1, 1, 224, 0, 1, 0, 0, 0]
+    testData[370] = [176, 20, 63, 1, 224, 0, 63, 0, 0, 0]
+    testData[380] = [176, 20, 64, 1, 224, 0, 64, 0, 0, 0]
+    testData[390] = [176, 20, 65, 1, 224, 0, 65, 0, 0, 0]
+    testData[400] = [176, 20, 127, 1, 224, 0, 127, 0, 0, 0]
+    testData[410] = [176, 20, 0, 1, 224, 0, 0, 0, 0, 0]
+    LabelPad 5, {Drop}
+    first[5] = 42
+    lengths[5] = 8
+    testData[420] = [176, 20, 10, 1, 176, 20, 10, 0, 0, 0]
+    testData[430] = [176, 20, 20, 0, 0, 0, 0, 0, 0, 0]
+    testData[440] = [176, 20, 30, 1, 176, 20, 30, 0, 0, 0]
+    testData[450] = [176, 20, 40, 0, 0, 0, 0, 0, 0, 0]
+    testData[460] = [176, 20, 50, 1, 176, 20, 50, 0, 0, 0]
+    testData[470] = [176, 20, 60, 0, 0, 0, 0, 0, 0, 0]
+    testData[480] = [176, 20, 70, 1, 176, 20, 70, 0, 0, 0]
+    testData[490] = [176, 20, 80, 0, 0, 0, 0, 0, 0, 0]
+    Call @ShowSelection
+    Log {Select a scenario, configure EM, press SHIFT.}
+@End
+
+@OnPadDown
+    if running=NO AND LastPad<6
+        selected = LastPad
+        Call @ShowSelection
+    endif
+@End
+
+@ShowSelection
+    for p=0 to 5
+        ColorPad p, 0
+    endfor
+    ColorPad selected, 3
+    Log {Selected scenario }, selected+1
+@End
+
+@OnShiftDown
+    if running=NO
+        stepIndex = 0
+        running = YES
+        Log {BEGIN scenario }, selected+1
+        Call @SendStep
+        StartTimer
+    endif
+@End
+
+@SendStep
+    received = 0
+    idx = (first[selected]+stepIndex)*10
+    expectedCount = testData[idx+3]
+    SendMIDIOut testData[idx], testData[idx+1], testData[idx+2]
+@End
+
+@OnMidiInput
+    if running=YES
+        if received<16
+            rxIdx = received*3
+            rx[rxIdx] = MIDIByte1
+            rx[rxIdx+1] = MIDIByte2
+            rx[rxIdx+2] = MIDIByte3
+        endif
+        received = received+1
+    endif
+@End
+
+@OnTimer
+    mismatch = NO
+    if received<>expectedCount
+        mismatch = YES
+    elseif expectedCount>0
+        for k=0 to expectedCount-1
+            ex = idx+4+k*3
+            ac = k*3
+            statusType = RoundDown (testData[ex]/16)
+            if rx[ac]<>testData[ex] OR rx[ac+1]<>testData[ex+1]
+                mismatch = YES
+            endif
+            if statusType<>12 AND statusType<>13
+                if rx[ac+2]<>testData[ex+2]
+                    mismatch = YES
+                endif
+            endif
+        endfor
+    endif
+    if mismatch=YES
+        Call @ReportFailure
+        Call @StopTest
+        Exit
+    endif
+    Log {PASS scenario }, selected+1, { step }, stepIndex+1
+    stepIndex = stepIndex+1
+    if stepIndex>=lengths[selected]
+        Log {ALL }, lengths[selected], { STEPS PASSED}
+        Call @StopTest
+    else
+        Call @SendStep
+    endif
+@End
+
+@ReportFailure
+    Log {FAIL scenario }, selected+1, { step }, stepIndex+1
+    Log {Input: }, testData[idx], { }, testData[idx+1], { }, testData[idx+2]
+    Log {Expected count: }, expectedCount, { actual: }, received
+    if expectedCount>0
+        for k=0 to expectedCount-1
+            ex = idx+4+k*3
+            Log {Expected: }, testData[ex], { }, testData[ex+1], { }, testData[ex+2]
+        endfor
+    endif
+    if received>0
+        for k=0 to (Clip received, 0, 16)-1
+            ac = k*3
+            Log {Actual: }, rx[ac], { }, rx[ac+1], { }, rx[ac+2]
+        endfor
+    endif
+@End
+
+@StopTest
+    StopTimer
+    running = NO
+@End

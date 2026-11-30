@@ -1,0 +1,2117 @@
+
+// 3E Event Matrix
+// Modular MIDI event processor for Mozaic
+// 3E 2026
+
+// 3E is an independent project dedicated to developing creative tools for electronic music, improvisation, and live performance.
+// Contact: tom-buettner@t-online.de
+
+
+@OnLoad
+    Call @DefineConstants
+
+    if Unassigned inEvt
+        FillArray inEvt,  IN_EVT_OFF,   NUM_SLOTS               // selection configuration
+        FillArray inChan, IN_PARAM_ANY, NUM_SLOTS
+        FillArray inNum,  IN_PARAM_ANY, NUM_SLOTS
+        FillArray inVal,  IN_PARAM_ANY, NUM_SLOTS
+
+        FillArray selectionMode,  MODE_SELECT_PLUS, NUM_SLOTS       
+
+        FillArray inChanLo,  0,   NUM_SLOTS                     // in aux fields
+        FillArray inChanHi,  15,  NUM_SLOTS
+        FillArray inChanFix, 0,   NUM_SLOTS
+
+        FillArray inNumLo,   0,   NUM_SLOTS
+        FillArray inNumHi,   127, NUM_SLOTS
+        FillArray inNumFix,  0,   NUM_SLOTS
+
+        FillArray inValLo,   0,   NUM_SLOTS
+        FillArray inValHi,   127, NUM_SLOTS
+        FillArray inValFix,  0,   NUM_SLOTS
+
+        FillArray outEvt,   OUT_EVT_THRU,   NUM_SLOTS           // processing tools
+        FillArray outChan,  OUT_CHAN_THRU,  NUM_SLOTS
+        FillArray outNum,   OUT_NUM_THRU,   NUM_SLOTS
+        FillArray outVal,   OUT_VAL_THRU,   NUM_SLOTS
+        FillArray outDrop,  OUT_DROP_NEVER, NUM_SLOTS
+        FillArray outScale, 0,              NUM_SLOTS
+
+        FillArray outChanLo,   0,   NUM_SLOTS                   // out aux fields
+        FillArray outChanHi,   15,  NUM_SLOTS
+        FillArray outChanFix,  0,   NUM_SLOTS
+        FillArray outNumLo,    0,   NUM_SLOTS
+        FillArray outNumHi,    127, NUM_SLOTS
+        FillArray outNumFix,   0,   NUM_SLOTS
+        FillArray outValLo,    0,   NUM_SLOTS
+        FillArray outValHi,    127, NUM_SLOTS
+        FillArray outValFix,   0,   NUM_SLOTS
+        FillArray outDropStep, 2,   NUM_SLOTS
+        FillArray outDropRnd,  0,   NUM_SLOTS
+
+        inEvt[0]      = IN_EVT_ALL                              // default for in-slot-0, to enable MIDI thru
+
+        stateChan     = []                                      // tool states
+        stateNum      = []
+        stateVal      = []
+        stateDrop     = []
+        
+        scales        = []                                      // scale definitions
+        scaleLengths  = []
+        Call @DefineScales
+
+        FillArray scaleMapping, SCALE_STEP, NUM_SLOTS           // scale mapping algorithm
+        FillArray scaleAnchor,  3, NUM_SLOTS                    // anchor for algorithm SCALE_STEP
+        FillArray scaleRoot,    0, NUM_SLOTS                    // root note for scales
+        
+        selSlot       = 0                                       // in slot selected for editing
+        selInKnob     = -1                                      // selected in-knob to display its data lo, hi and fix
+        selOutKnob    = -1                                      // selected out-knob to display its data lo, hi and fix
+    endif
+
+    page            = PAGE_MAIN         // Mozaic UI page
+    menuValue       = 1                 // value of KNOB_MENU
+    editScale       = IDX_CUSTOM_SCALE  // scale index when loading a predefined scale into scale editor
+    gateState       = -1                // gate heuristic for event types without natural gate
+    holdState       = HOLD_STATE_OFF    // current state of global hold mechanism
+
+    srcChan         = -1                // current MIDI input
+    srcEvt          = -1                
+    srcNum          = -1                
+    srcVal          = -1                
+
+    chan            = -1                // runtime event properties and output values
+    evt             = -1
+    num             = -1
+    val             = -1
+
+    dropEvent       = NO                // flag when events are dropped by drop feature
+    blockNote       = NO                // flag when notes are blocked by hold mechanism
+    allowThru       = NO                // guard to accumulate MIDI thru per input event
+
+    FillArray state_0,  -1              // note state memory: 16384 array elements
+    FillArray state_1,  -1
+    FillArray state_2,  -1
+    FillArray state_3,  -1
+    FillArray state_4,  -1
+    FillArray state_5,  -1
+    FillArray state_6,  -1
+    FillArray state_7,  -1
+    FillArray state_8,  -1
+    FillArray state_9,  -1
+    FillArray state_10, -1
+    FillArray state_11, -1
+    FillArray state_12, -1
+    FillArray state_13, -1
+    FillArray state_14, -1
+    FillArray state_15, -1
+
+    noteState       = []                // wrapper for the note properties handled by note state memory
+    numActiveNotes  = 0                 // number of active notes in note state memory
+    FillArray activeNotes, -1           // compact list of used memory entries (playing notes), for fast access
+
+    
+    ShowLayout 1                        // 21 knobs
+    SetShortName {EMAT}
+    for i=0 to 21
+        SetKnobValue i, 0
+        LabelKnob i, { }
+    endfor 
+
+    Call @UpdatePage
+    Log {3E Event Matrix}
+    Log { }
+@End
+
+
+@OnMidiInput
+    srcChan   = MidiChannel
+    srcEvt    = MidiCommand
+    srcNum    = MidiByte2
+    srcVal    = MidiByte3
+    srcValRaw = MidiByte3
+    allowThru = YES
+
+    Call @LogInput
+    Call @SelectEvent
+@End
+
+
+// Selects and filters incoming events by matching them with the in-fields for all slots.
+// Selected events are processed, filtered events are blocked. Non-matching events are sent through a single time.
+//
+@SelectEvent
+    filtered     = -1                          // Accumulator for filter matches. A filtered event is globally blocked.
+    hasSelection = NO                          // true when at least one active slot runs in mode sel+ or sel-
+    hasFilter    = NO                          // true when at least one active runs in filter mode
+    FillArray process, NO, NUM_SLOTS           // YES: event will be processed.
+
+    chanMatch = NO
+    numMatch  = NO
+    valMatch  = NO
+
+    for slot=0 to NUM_SLOTS-1                  // Evaluate all IN slots before sending anything. A filter match in any slot blocks the event globally.
+
+        if inEvt[slot]>IN_EVT_OFF 
+            if selectionMode[slot]<>MODE_FILTER
+                hasSelection = YES
+            else
+                hasFilter = YES
+            endif
+        endif
+
+        // First match the event identity: type, channel and number. Value conditions are evaluated only if all three fields match.
+        if inEvt[slot]=IN_EVT_ALL OR inEvt[slot]=IN_EVT_MAP[srcEvt]
+
+            if inChan[slot]=IN_PARAM_ANY
+                chanMatch = YES
+            elseif inChan[slot]=IN_PARAM_FIX
+                chanMatch = srcChan=inChanFix[slot]
+            elseif inChan[slot]=IN_PARAM_RANGE_PLUS
+                chanMatch = (srcChan>=inChanLo[slot]) AND (srcChan<=inChanHi[slot])
+            elseif inChan[slot]=IN_PARAM_RANGE_MINUS
+                chanMatch = NOT ((srcChan>=inChanLo[slot]) AND (srcChan<=inChanHi[slot]))
+            endif
+
+            if inNum[slot]=IN_PARAM_ANY
+                numMatch = YES
+            elseif inNum[slot]=IN_PARAM_FIX
+                numMatch = srcNum=inNumFix[slot]
+            elseif inNum[slot]=IN_PARAM_RANGE_PLUS
+                numMatch = (srcNum>=inNumLo[slot]) AND (srcNum<=inNumHi[slot])
+            elseif inNum[slot]=IN_PARAM_RANGE_MINUS
+                numMatch = NOT ((srcNum>=inNumLo[slot]) AND (srcNum<=inNumHi[slot]))
+            endif
+
+            if inVal[slot]=IN_PARAM_ANY
+                valMatch = YES
+            elseif inVal[slot]=IN_PARAM_FIX
+                valMatch = srcVal=inValFix[slot]
+            elseif inVal[slot]=IN_PARAM_RANGE_PLUS
+                valMatch = (srcVal>=inValLo[slot]) AND (srcVal<=inValHi[slot])
+            elseif inVal[slot]=IN_PARAM_RANGE_MINUS
+                valMatch = NOT ((srcVal>=inValLo[slot]) AND (srcVal<=inValHi[slot]))
+
+            // NOT_0 represents Gate-On behavior: On values are processed, while the corresponding Off value is suppressed globally.
+            // Also make sure that the conditions are matching to avoid suppressing all 0-values.    
+            elseif inVal[slot]=IN_PARAM_NOT_0 AND chanMatch=YES AND numMatch=YES
+                if srcVal=0 AND filtered=-1
+                    filtered = slot
+                else
+                    valMatch = YES
+                endif
+            endif
+
+            if chanMatch=YES AND numMatch=YES AND valMatch=YES
+
+                if selectionMode[slot]=MODE_FILTER
+                    filtered = slot         // remember the filtering slot for logging
+                else
+                    process[slot] = YES
+                endif
+            endif
+        endif
+    endfor
+
+    if filtered=-1
+
+        if hasSelection=NO
+            if hasFilter=YES
+                Call @SendMidiThruOnce
+            endif    
+        else
+            for slot=0 to NUM_SLOTS-1
+                if process[slot]=YES
+                    Call @ProcessEvent
+                elseif inEvt[slot]>IN_EVT_OFF AND selectionMode[slot]=MODE_SELECT_PLUS
+                    Call @SendMidiThruOnce
+                endif
+            endfor
+        endif
+
+    else
+        Call @LogFiltered
+    endif
+@End
+
+
+// Processes selected events.
+//
+@ProcessEvent
+    chan      = -1
+    evt       = -1
+    num       = -1
+    val       = -1
+    dropEvent = NO    
+    blockNote = NO
+
+    Call @PB2Value
+    Call @SetGateState
+
+    Call @ProcessEvt
+    Call @ProcessChan
+    Call @ProcessNum
+    Call @ProcessVal
+    Call @ProcessDrop
+    Call @ProcessScale
+
+    Call @Value2PB
+    Call @HandleNoteState
+    Call @LogOutput
+
+    if dropEvent=NO AND blockNote=NO
+        out = [evt, chan, num, val]
+        Call @SendMidi
+    endif
+@End
+
+
+// Processes the type of an outgoing event.
+//
+@ProcessEvt
+    if outEvt[slot]=OUT_EVT_THRU
+        evt = srcEvt
+
+    elseif outEvt[slot]=OUT_EVT_NOTE
+        if srcEvt=MIDI_NOTE_ON OR srcEvt=MIDI_NOTE_OFF
+            evt = srcEvt
+        else
+            if gateState=GATE_CLOSED
+                evt = MIDI_NOTE_OFF
+            else                     // all other values generate note on
+                evt = MIDI_NOTE_ON
+            endif
+        endif
+    else
+        evt = OUT_CMD_MAP[outEvt[slot]]
+    endif
+@End
+
+
+// Processes the channel of an outgoing event.
+//
+@ProcessChan
+    fix = outChanFix[slot]
+    lo  = outChanLo[slot]
+    hi  = outChanHi[slot]
+
+    if outChan[slot]=OUT_CHAN_THRU
+        chan = srcChan
+    elseif outChan[slot]=OUT_CHAN_FIX
+        chan = (Clip fix, 0, 15)
+    elseif outChan[slot]=OUT_CHAN_ADD
+        chan = Clip (srcChan + fix), 0, (Clip hi, 0, 15)
+    elseif outChan[slot]=OUT_CHAN_SUB
+        chan = Clip (srcChan - fix), lo, 15
+    
+    elseif outChan[slot]=OUT_CHAN_INC
+        chan = stateChan[slot]
+        if gateState=GATE_OPEN
+            if chan<lo
+                chan = lo
+            endif
+            chan = chan + (Clip fix, 1,15)
+            if chan>hi
+                chan = lo
+            endif
+            stateChan[slot] = chan
+        endif
+
+    elseif outChan[slot]=OUT_CHAN_DEC
+        chan = stateChan[slot]
+        if gateState=GATE_OPEN
+            if chan<lo
+                chan = lo
+            endif
+            chan = chan - (Clip fix, 1,15)
+            if chan<lo
+                chan = hi
+            endif
+            stateChan[slot] = chan
+        endif
+
+    elseif outChan[slot]=OUT_CHAN_MEANDER
+        if gateState=GATE_OPEN
+            prev = stateChan[slot]   
+            dir  = 1
+            if prev>0                                           // strip stored offset (see below)
+                prev = prev - 1    
+                dir   = 1
+            elseif prev<0
+                prev = ((prev*-1) - 1)
+                dir  = -1
+            endif
+            chan = prev + ((Clip fix, 1,15) * dir)               // inc / dec
+            if chan<=lo                                          // check direction
+                chan = lo
+                dir = 1
+            elseif chan>=hi
+                chan = hi
+                dir = -1
+            endif
+            stateChan[slot] = (chan + 1) * dir                 // add 1 to avoid problems when comparing -0
+        endif
+
+    elseif outChan[slot]=OUT_CHAN_RND
+        chan = Clip (Random lo, hi), 0, 15
+    endif
+@End
+
+
+// Processes the number of an outgoing event.
+//
+@ProcessNum
+    fix = outNumFix[slot]
+    lo  = outNumLo[slot]
+    hi  = outNumHi[slot]
+
+    if outNum[slot]=OUT_NUM_THRU
+        num = srcNum
+    elseif outNum[slot]=OUT_NUM_FIX
+        num = fix
+    elseif outNum[slot]=OUT_NUM_ADD
+        num = (Clip (srcNum + fix), 0, hi)
+    elseif outNum[slot]=OUT_NUM_SUB
+        num = Clip (srcNum - fix), lo, 127
+
+    elseif outNum[slot]=OUT_NUM_INC
+        num = stateNum[slot]
+        if gateState=GATE_OPEN
+            if num<lo
+                num = lo
+            endif
+            num = num + (Clip fix, 1,127)
+            if num>hi
+                num = lo
+            endif
+            stateNum[slot] = num
+        endif
+    
+    elseif outNum[slot]=OUT_NUM_DEC
+        num = stateNum[slot]
+        if gateState=GATE_OPEN
+            if num<lo
+                num = lo
+            endif
+            num = num - (Clip fix, 1,127)
+            if num<lo
+                num = hi
+            endif
+            stateNum[slot] = num
+        endif
+
+    elseif outNum[slot]=OUT_NUM_MEANDER
+        if gateState=GATE_OPEN
+            prev = stateNum[slot]   
+            dir  = 1
+            if prev>0                                      // strip stored offset (see below)
+                prev = prev - 1    
+                dir   = 1
+            elseif prev<0
+                prev = ((prev*-1) - 1)
+                dir   = -1
+            endif
+            num = prev + ((Clip fix, 1,127) * dir)         // inc/dec
+            if num<=lo                                     // check direction
+                num = lo
+                dir = 1
+            elseif num>=hi
+                num = hi
+                dir = -1
+            endif
+            stateNum[slot] = (num + 1) * dir   // add 1 to avoid problems when comparing -0
+        endif
+        
+    elseif outNum[slot]=OUT_NUM_SCALE
+        num = Round (TranslateScale srcNum, 0, 127, lo, hi)
+
+    elseif outNum[slot]=OUT_NUM_CURVE
+        if fix=64
+            curve = 1.0
+        elseif fix<64
+            curve = TranslateScale fix, 0, 63, 0.25, 0.99
+        else
+            curve = TranslateScale fix, 65, 127, 1.01, 4.0
+        endif
+        num = Round (TranslateCurve (Clip srcNum, lo, hi), curve, lo, hi)
+    
+    elseif outNum[slot]=OUT_NUM_INV
+        if srcNum>=lo AND srcNum<=hi              // invert only between lo and hi
+            num = Clip (hi - srcNum + lo), 0, 127
+        else
+            num = srcNum
+        endif                        
+    
+    elseif outNum[slot]=OUT_NUM_RND
+        num = Clip (Random lo, hi), 0, 127
+
+    elseif outNum[slot]=OUT_NUM_VAL
+        num = srcVal
+    endif
+@End
+
+
+// Processes the value of an outgoing event.
+//
+@ProcessVal
+    fix = outValFix[slot]
+    lo  = outValLo[slot]
+    hi  = outValHi[slot]
+
+    if outVal[slot]=OUT_VAL_THRU
+        val = srcVal
+    elseif outVal[slot]=OUT_VAL_FIX
+        val = fix
+    elseif outVal[slot]=OUT_VAL_ADD
+        val = Clip (srcVal + fix), 0, hi
+    
+    elseif outVal[slot]=OUT_VAL_SUB
+        val = Clip (srcVal - fix), lo, 127
+    
+    elseif outVal[slot]=OUT_VAL_INC
+        val = stateVal[slot]
+        if val<lo
+            val = lo
+        endif
+        val = val + (Clip fix, 1,127)
+        if val>hi
+            val = lo
+        endif
+        stateVal[slot] = val
+    
+    elseif outVal[slot]=OUT_VAL_DEC
+        val = stateVal[slot]
+        if val<lo
+            val = lo
+        endif
+        val = val - (Clip fix, 1,127)
+        if val<lo
+            val = hi
+        endif
+        stateVal[slot] = val
+    
+    elseif outVal[slot]=OUT_VAL_MEANDER 
+        prev = stateVal[slot]   
+        dir  = 1
+        if prev>0                                          // strip stored offset (see below)
+            prev = prev - 1    
+            dir  = 1
+        elseif prev<0
+            prev = ((prev*-1) - 1)
+            dir  = -1
+        endif
+        val = prev + ((Clip fix, 1, 127) * dir)            // inc/dec
+        if val<=lo                                         // check direction
+            val = lo
+            dir = 1
+        elseif val>=hi
+            val = hi
+            dir = -1
+        endif
+        stateVal[slot] = (val + 1) * dir                   // add 1 to avoid problems when comparing -0
+    
+    elseif outVal[slot]=OUT_VAL_SCALE
+        val = Round (TranslateScale srcVal, 0, 127, lo, hi)
+    
+    elseif outVal[slot]=OUT_VAL_CURVE
+        if fix=64
+            curve = 1.0
+        elseif fix<64
+            curve = TranslateScale fix, 0, 63, 0.1, 0.99
+        else
+            curve = TranslateScale fix, 65, 127, 1.01, 4.0
+        endif
+        val = Round (TranslateCurve (Clip srcVal, lo, hi), curve, lo, hi)
+    
+    elseif outVal[slot]=OUT_VAL_INV
+        if srcVal>=lo AND srcVal<=hi              // invert only between lo and hi
+            val = Clip (hi - srcVal + lo), 0, 127
+        else
+            val = srcVal
+        endif           
+
+    elseif outVal[slot]=OUT_VAL_QUANT
+        val = Clip ((Round (srcVal / fix)) * fix), 0, 127
+    
+    elseif outVal[slot]=OUT_VAL_RND
+        val = Clip (Random lo, hi), 0, 127
+    
+    elseif outVal[slot]=OUT_VAL_NUM
+        val = srcNum
+    
+    elseif outVal[slot]=OUT_VAL_GATE
+        if gateState=GATE_OPEN
+            val = hi
+        elseif gateState=GATE_CLOSED
+            val = lo
+        endif
+    
+    elseif outVal[slot]=OUT_VAL_LATCH
+        if stateVal[slot]=NO
+            val = lo
+        else
+            val = hi
+        endif
+        stateVal[slot] = NOT stateVal[slot]
+    endif
+@End
+
+
+// Processes the setting of outDrop. Every nth event is dropped. 
+// Dropping is indicated by dropEvent.
+//
+@ProcessDrop
+    if gateState=GATE_OPEN
+        if outDrop[slot]=OUT_DROP_PLUS
+            dropEvent       = (stateDrop[slot]=0)                        // stateDrop takes track of the drop pattern
+            stateDrop[slot] = (stateDrop[slot] + 1) % outDropStep[slot]
+        
+        elseif outDrop[slot]=OUT_DROP_MINUS
+            dropEvent       = (stateDrop[slot]>0)
+            stateDrop[slot] = (stateDrop[slot] + 1) % outDropStep[slot]
+
+        elseif outDrop[slot]=OUT_DROP_RND
+            dropEvent = (Random 0, 99) < outDropRnd[slot]
+        endif
+    endif
+@End
+
+
+// Quantizes out notes to a scale.
+// Scales are per slot and organized in a single array with 12 elements per scale.
+//
+@ProcessScale
+    if OUT_EVT_MAP[evt]=OUT_EVT_NOTE AND outScale[slot]>0
+        idxScale = outScale[slot] * 12   
+        pitch    = num
+        length   = scaleLengths[outScale[slot]]
+
+        if scaleMapping[slot]=SCALE_QUANTIZE
+            Call @ProcessScaleQuantize
+        elseif scaleMapping[slot]=SCALE_STEP
+            Call @ProcessScaleStep
+        endif
+    endif
+@End
+
+
+// Maps chromatic pitches to scale tones, preserving the pitch range.
+//
+@ProcessScaleQuantize
+    offset = -1
+    left   = -1
+    right  = -1
+    octave = RoundDown ((pitch - scaleRoot[slot]) / 12)
+    degree = (pitch - scaleRoot[slot]) - (octave * 12)
+
+    for i=0 to length-1
+        cur = scales[idxScale + i] % 12
+
+        if cur = degree
+            offset = i
+        elseif cur < degree
+            left = cur
+        elseif cur > degree AND right = -1
+            right = cur
+        endif
+    endfor
+
+    if offset > -1
+        pitch = scales[idxScale + offset]
+    else
+        if left = -1
+            left = scales[idxScale + length - 1] - 12
+        endif
+
+        if right = -1
+            right = scales[idxScale] + 12
+        endif
+
+        distLeft  = degree - left
+        distRight = right - degree
+
+        if distLeft <= distRight
+            pitch = left
+        else
+            pitch = right
+        endif
+    endif
+
+    num = Clip (pitch + scaleRoot[slot] + (octave * 12)), 0, 127
+@End
+
+
+// Maps consecutive input steps to consecutive scale steps, 
+// avoiding quantization-induced pitch repetitions.
+//
+@ProcessScaleStep
+    anchor = scaleAnchor[slot] * 12
+    offset = pitch - anchor
+
+    octave = RoundDown(offset / length)
+    step   = offset - (octave * length)
+
+    num    = anchor + scaleRoot[slot] + (octave * 12) + scales[idxScale + step]
+@End
+
+
+// Copies a scale from the scale array to the last compartment of the scale array, 
+// which is the position of the custom scale. Updates pads with the new scale.
+//
+@SelectCustomScale
+    if value<>editScale
+        editScale = value
+
+        if editScale<>IDX_CUSTOM_SCALE
+            CopyArray scales[editScale*12], scales[IDX_CUSTOM_SCALE*12], 12
+            scaleLengths[IDX_CUSTOM_SCALE] = scaleLengths[editScale]
+        endif
+    
+        Call @UpdatePads
+    endif
+@End
+
+
+// Sets the corresponding value in the scale array when a pad on the scale editor was pressed.
+//
+@HandleScalePads
+    if LastPad<>8                                       // pad 8 is first note in the scale and may never be changed
+        offset   = IDX_CUSTOM_SCALE * 12
+        idxWrite = 0
+
+        for i=0 to 11
+            pad   = PAD_MAP[i]
+            state = PadState pad
+
+            if pad=LastPad
+                state = 1 - state
+            endif
+
+            if state=YES
+                scales[offset + idxWrite] = i
+                Inc idxWrite
+            endif
+        endfor
+
+        scaleLengths[IDX_CUSTOM_SCALE] = idxWrite
+    endif
+@End
+
+
+// Defines all scales in a single array.
+// Each scale has a compartment of 12 elements. The notes are defined by consecutive intervals.
+// A value of 0 on any position other than the first denotes the end of the scale definition.
+// The length of every scale is given by scaleLengths[].
+//
+@DefineScales
+    scales[1*12]  = [0,  2,  4,  5,  7,  9, 11,  0,  0,  0,  0,  0]       // Major, 7
+    scales[2*12]  = [0,  2,  4,  7,  9,  0,  0,  0,  0,  0,  0,  0]       // Major Pentatonic, 5
+    scales[3*12]  = [0,  3,  5,  7, 10,  0,  0,  0,  0,  0,  0,  0]       // Minor Pentatonic, 5
+    scales[4*12]  = [0,  3,  5,  7,  9,  0,  0,  0,  0,  0,  0,  0]       // Minor-6 Pentatonic, 5
+    scales[5*12]  = [0,  3,  5,  6,  7, 10,  0,  0,  0,  0,  0,  0]       // Blues, 6
+    scales[6*12]  = [0,  1,  3,  7,  8,  0,  0,  0,  0,  0,  0,  0]       // Pelog, 5            
+    scales[7*12]  = [0,  2,  3,  7,  8,  0,  0,  0,  0,  0,  0,  0]       // Hirajoshi, 5        
+    scales[8*12]  = [0,  2,  3,  7,  9,  0,  0,  0,  0,  0,  0,  0]       // Kumoi, 5            
+    scales[9*12]  = [0,  2,  3,  5,  7,  9, 11,  0,  0,  0,  0,  0]       // Melodic Minor, 7
+    scales[10*12] = [0,  2,  3,  5,  7,  8, 11,  0,  0,  0,  0,  0]       // Harmonic Minor, 7
+    scales[11*12] = [0,  1,  4,  5,  7,  8, 11,  0,  0,  0,  0,  0]       // Dbl Harmonic, 7 
+    scales[12*12] = [0,  2,  3,  6,  7,  8, 11,  0,  0,  0,  0,  0]       // Hung Minor, 7     
+    scales[13*12] = [0,  1,  3,  5,  7,  8, 11,  0,  0,  0,  0,  0]       // Neapol Min, 7   
+    scales[14*12] = [0,  1,  3,  5,  7,  9, 11,  0,  0,  0,  0,  0]       // Neapol Maj, 7   
+    scales[15*12] = [0,  1,  4,  5,  6,  9, 10,  0,  0,  0,  0,  0]       // Oriental, 7     
+    scales[16*12] = [0,  1,  4,  6,  8, 10, 11,  0,  0,  0,  0,  0]       // Enigmatic, 7    
+    scales[17*12] = [0,  1,  3,  4,  6,  8, 10,  0,  0,  0,  0,  0]       // Altered, 7    
+    scales[18*12] = [0,  1,  3,  4,  6,  7,  9, 10,  0,  0,  0,  0]       // Diminished, 8    
+    scales[19*12] = [0,  2,  4,  6,  8, 10,  0,  0,  0,  0,  0,  0]       // Whole Tone, 6   
+    scales[20*12] = [0,  2,  4,  6,  9, 10,  0,  0,  0,  0,  0,  0]       // Prometheus, 6    
+    scales[21*12] = [0,  1,  4,  5,  6,  9,  0,  0,  0,  0,  0,  0]       // Augmented, 6        
+    scales[22*12] = [0,  2,  3,  4,  6,  7,  8, 10, 11,  0,  0,  0]       // Messiaen 3, 9   
+    scales[23*12] = [0,  7,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0]       // Fifths, 2
+    scales[24*12] = [0,  4,  7,  0,  0,  0,  0,  0,  0,  0,  0,  0]       // 1-3-5, 4
+    scales[25*12] = [0,  4,  7, 11,  0,  0,  0,  0,  0,  0,  0,  0]       // 1-3-5-7, 5
+    scales[26*12] = [0,  2,  4,  5,  7,  9, 11,  0,  0,  0,  0,  0]       // Custom
+
+    scaleLengths  = [0, 7, 5,5,5,6,5,5,5, 7,7,7,7,7,7,7,7,7, 8,6,6,6,9, 2,3,4, 7]
+@End
+
+
+// Ensures matching output channel and pitch for Note-On/Off pairs.
+// Stores the output note on Note-On and restores it on Note-Off.
+// One entry per slot, input channel and input note (16 * 16 * 128).
+// Index = slot * 2048 + srcChan * 128 + srcNum.
+// Value = output channel * 128 + output note; -1 means inactive.
+//
+@HandleNoteState
+    if OUT_EVT_MAP[evt]=OUT_EVT_NOTE                                        // handle only notes
+
+        noteState[_INDEX] = (slot * 2048) + (srcChan * 128) + srcNum        // access index for note state memory
+        Call @GetNoteState
+
+        if gateState=GATE_OPEN                                              // gateState of input note
+            
+            if dropEvent=NO                                                 // note is dropped, don't deal with it
+                if noteState[_STATE]=NOTE_STATE_ON                          // note is currently playing, end it
+                    out = [MIDI_NOTE_OFF, noteState[_CHAN], noteState[_NUM], 0]
+                    Call @SendMidi
+                endif
+
+                if holdState=HOLD_STATE_OFF
+                    noteState[_STATE] = NOTE_STATE_ON                       // mark note as playing
+
+                elseif holdState=HOLD_STATE_CAPTURE                         // stop held note in HOLD_STATE_CAPTURE
+                    if noteState[_STATE]=NOTE_STATE_HOLD                    // end a held note
+                        noteState[_STATE] = NOTE_STATE_OFF
+                        blockNote         = YES
+                        out               = [MIDI_NOTE_OFF, noteState[_CHAN], noteState[_NUM], 0]
+                        Call @SendMidi
+
+                        Call @CountActiveNotes
+
+                        if numHeldNotes=1                                   // =1: The note being released is still registered in note state memory
+                            holdState = HOLD_STATE_OFF                      // turn off HOLD_STATE_CAPTURE when there are no more held notes
+                            Call @UpdateTitle
+                        endif
+
+                    else
+                        noteState[_STATE] = NOTE_STATE_ON
+                    endif
+                
+                elseif holdState=HOLD_STATE_LATCH
+                    if noteState[_STATE]=NOTE_STATE_HOLD
+                        noteState[_STATE] = NOTE_STATE_OFF
+                        blockNote         = YES
+                        out               = [MIDI_NOTE_OFF, noteState[_CHAN], noteState[_NUM], 0]
+                        Call @SendMidi
+                    else
+                        noteState[_STATE]=NOTE_STATE_HOLD
+                    endif
+                endif   
+
+                noteState[_CHAN] = chan
+                noteState[_NUM]  = num
+            endif
+
+        elseif gateState=GATE_CLOSED
+
+            if noteState[_STATE]=NOTE_STATE_ON
+                noteState[_STATE] = NOTE_STATE_OFF
+                chan              = noteState[_CHAN]
+                num               = noteState[_NUM]
+
+            elseif noteState[_STATE]=NOTE_STATE_HOLD
+                blockNote = YES
+            endif
+        endif
+
+        Call @SetNoteState                                        // register current note in note state memory
+    endif
+@End
+
+
+// Toggles hold state.
+//
+@HandleHoldTrigger
+    Call @CountActiveNotes
+    
+    if holdState=HOLD_STATE_OFF
+        if numPlayingNotes=0
+            holdState = HOLD_STATE_LATCH
+        else
+            holdState = HOLD_STATE_CAPTURE
+            Call @CaptureNotes
+        endif
+    
+    else
+        if holdState=HOLD_STATE_LATCH
+            holdState = HOLD_STATE_OFF
+            Call @ReleaseHeldNotes
+
+        elseif holdState=HOLD_STATE_CAPTURE
+            if numPlayingNotes=0
+                holdState = HOLD_STATE_OFF
+                Call @ReleaseHeldNotes
+            else
+                Call @CaptureNotes
+            endif
+        endif
+    endif
+
+    Call @UpdateTitle
+@End
+
+
+// Sets noteState to hold for all notes, that are currently playing.
+// This is needed by HOLD_STATE_CAPTURE.
+//
+@CaptureNotes
+    if holdState>HOLD_STATE_OFF AND numActiveNotes>0
+        for i=0 to numActiveNotes-1
+            noteState[_INDEX] = activeNotes[i]
+
+            Call @GetNoteState
+            if noteState[_STATE]=NOTE_STATE_ON
+                noteState[_STATE] = NOTE_STATE_HOLD
+                Call @SetNoteState
+            endif
+        endfor
+    endif
+@End
+
+
+// All notes with NOTE_STATE_HOLD are set to NOTE_STATE_OFF. A note-off is sent for each one.
+//
+@ReleaseHeldNotes
+    if numActiveNotes>0
+        for idxRelease=(numActiveNotes-1) to 0               // iterate reverse to avoid indexing problems caused by deleting notes
+            noteState[_INDEX] = activeNotes[idxRelease]
+
+            Call @GetNoteState
+        
+            if noteState[_STATE]=NOTE_STATE_HOLD
+                out = [MIDI_NOTE_OFF, noteState[_CHAN], noteState[_NUM], 0]
+                Call @SendMidi
+
+                noteState[_STATE] = NOTE_STATE_OFF
+                Call @SetNoteState
+            endif
+        endfor
+    endif
+@End
+
+
+// Retrieves and decodes the item at noteState[_INDEX] into noteState[].
+// The note state memory stores state information for NUM_SLOTS * 16 channels * 127 numbers (16384)
+// noteState will contain all fields denoted by the _XXX constants.
+//
+@GetNoteState
+    iA = RoundDown(noteState[_INDEX] / 1024)    // index of memory array
+    iE = noteState[_INDEX] % 1024               // index of elements in each array
+
+    if iA=0
+        packed = state_0[iE]
+    elseif iA=1
+        packed = state_1[iE]
+    elseif iA=2
+        packed = state_2[iE]
+    elseif iA=3
+        packed = state_3[iE]
+    elseif iA=4
+        packed = state_4[iE]
+    elseif iA=5
+        packed = state_5[iE]
+    elseif iA=6
+        packed = state_6[iE]
+    elseif iA=7
+        packed = state_7[iE]
+    elseif iA=8
+        packed = state_8[iE]
+    elseif iA=9
+        packed = state_9[iE]
+    elseif iA=10
+        packed = state_10[iE]
+    elseif iA=11
+        packed = state_11[iE]
+    elseif iA=12
+        packed = state_12[iE]
+    elseif iA=13
+        packed = state_13[iE]
+    elseif iA=14
+        packed = state_14[iE]
+    elseif iA=15
+        packed = state_15[iE]
+    endif
+
+    noteState[_STATE] = NOTE_STATE_OFF
+    if packed>-1                             // decode packed value
+        noteState[_STATE] = NOTE_STATE_ON + (packed>=2048)
+        noteState[_CHAN]  = RoundDown ((packed % 2048) / 128)
+        noteState[_NUM]   = packed % 128
+    endif
+
+    noteState[_PREV] = noteState[_STATE]     // backup copy to manage activeNotes[]
+@End
+
+
+// Sets an item in note state memory. The item is encoded as described with @GetNoteState.
+// Updates the pointers in activeNotes.
+//
+@SetNoteState
+    packed = -1
+    if noteState[_STATE]>NOTE_STATE_OFF
+        packed = (noteState[_CHAN] * 128) + noteState[_NUM]
+        packed = packed + ((noteState[_STATE] = NOTE_STATE_HOLD) * 2048)
+    endif
+
+    iA = RoundDown(noteState[_INDEX] / 1024)    // index of memory array
+    iE = noteState[_INDEX] % 1024               // index of elements in each array
+
+    if iA=0
+        state_0[iE]  = packed
+    elseif iA=1
+        state_1[iE]  = packed
+    elseif iA=2
+        state_2[iE]  = packed
+    elseif iA=3
+        state_3[iE]  = packed
+    elseif iA=4
+        state_4[iE]  = packed
+    elseif iA=5
+        state_5[iE]  = packed
+    elseif iA=6
+        state_6[iE]  = packed
+    elseif iA=7
+        state_7[iE]  = packed
+    elseif iA=8
+        state_8[iE]  = packed
+    elseif iA=9
+        state_9[iE]  = packed
+    elseif iA=10
+        state_10[iE] = packed
+    elseif iA=11
+        state_11[iE] = packed
+    elseif iA=12
+        state_12[iE] = packed
+    elseif iA=13
+        state_13[iE] = packed
+    elseif iA=14
+        state_14[iE] = packed
+    elseif iA=15
+        state_15[iE] = packed
+    endif
+
+    if noteState[_PREV]=NOTE_STATE_OFF AND noteState[_STATE]<>NOTE_STATE_OFF
+        Call @AddActiveNote
+
+    elseif noteState[_PREV]<>NOTE_STATE_OFF AND noteState[_STATE]=NOTE_STATE_OFF
+        Call @RemoveActiveNote
+    endif    
+@End
+
+
+// The activeNote array contains pointers to the note state memory for every playing or held notes.
+// Without this pointers a full iteration of the note state memory would be necessary to get this information.
+// numActiveNotes takes track of the array length.
+//
+@AddActiveNote
+    activeNotes[numActiveNotes] = noteState[_INDEX]
+    Inc numActiveNotes
+@End
+
+
+// Removes a note pointer from activeNotes and decreases numActiveNotes.
+//
+@RemoveActiveNote
+    idxRemove = -1
+    
+    if numActiveNotes>0
+        for i=0 to (numActiveNotes-1)
+            if activeNotes[i]=noteState[_INDEX]
+                idxRemove = i
+            endif
+        endfor
+    endif
+
+    if idxRemove>-1
+        activeNotes[idxRemove] = activeNotes[numActiveNotes-1]      // keep list compact with swap and pop
+        Dec numActiveNotes
+    endif
+@End
+
+
+// Counts the note in activeNotes with NOTE_STATE_ON and NOTE_STATE_HOLD.
+// The results are in numPlayingNotes and numHeldNotes.
+//
+@CountActiveNotes
+    CopyArray noteState, savedNoteState, 5    // save current noteState, because @GetNoteState will alter it
+
+    numPlayingNotes = 0
+    numHeldNotes    = 0
+
+    if numActiveNotes>0
+        for i=0 to (numActiveNotes-1)
+            noteState[_INDEX] = activeNotes[i]
+            Call @GetNoteState
+
+            if noteState[_STATE]=NOTE_STATE_ON
+                Inc numPlayingNotes
+            elseif noteState[_STATE]=NOTE_STATE_HOLD
+                Inc numHeldNotes
+            endif
+        endfor
+    endif
+
+    CopyArray savedNoteState, noteState, 5    // restore save noteState
+@End
+
+
+// Combines byte2 and byte3 of a pitchbend event into srcVal.
+//
+@PB2Value
+    srcVal = srcValRaw
+
+    if srcEvt=MIDI_PB
+        srcVal = srcNum + (srcVal * 128)     
+    endif
+@End
+
+
+// Separates a pitchbend value into byte2 and byte3 of the MIDI output.
+//
+@Value2PB
+    if evt=MIDI_PB
+        if srcEvt<>MIDI_PB
+            val = Clip val, 0, 127
+            val = val * 128
+        endif
+
+        num = val % 128
+        val = RoundDown (val / 128)
+    endif
+@End
+
+
+// Heuristic to derive a gate state from MIDI events that don't have a natural gate state.
+//
+@SetGateState
+    if srcEvt=MIDI_NOTE_ON                   // MIDI notes have natural gate state
+        gateState = GATE_OPEN
+    elseif srcEvt=MIDI_NOTE_OFF
+        gateState = GATE_CLOSED
+
+    elseif srcEvt=MIDI_PB                    // pitch bend special case
+        if srcVal>=8128 AND srcVal<=8256     // deadzone, avoid flickering around center
+            gateState = GATE_CLOSED
+        else
+            gateState = GATE_OPEN
+        endif
+
+    else                                     // any other event type: 0:closed, >0:open
+        gateState = srcVal>0
+    endif     
+@End
+
+
+// Global MIDI send to facilitate testing.
+// out = [evt, chan, num, val]
+//
+@SendMidi
+    SendMidiOut (out[0] + out[1]), out[2], out[3]
+@End
+
+
+// Sends events thru. Each incoming event can be sent thru only once to avoid duplicate events.
+// The event is displayed on the Log window. Only event types configured in LOG_EVENTS will be logged.
+// 
+@SendMidiThruOnce
+    Log {SendMidiThruOnce}, { allowThru=}, allowThru
+    if allowThru=YES
+        allowThru = NO
+        SendMIDiThru
+
+        for i=0 to 6
+            if LOG_EVENTS[i]=srcEvt
+                Log {THRU Slot:}, slot+1, {  Ch:}, srcChan+1, {  }, srcEvt, { - }, srcNum, { - }, srcVal 
+            endif
+        endfor
+    endif
+@End
+
+
+// Displays incoming events on the Log window. 
+// Only event types configured in LOG_EVENTS will be logged.
+//
+@LogInput
+    for i=0 to 6
+        if LOG_EVENTS[i]=MidiCommand
+            Log {IN           Ch:}, srcChan+1, {  }, srcEvt, { - }, srcNum, { - }, srcVal 
+        endif
+    endfor
+@End
+
+
+// Displays outgoing events on the Log window. 
+// Only event types configured in LOG_EVENTS will be logged.
+//
+@LogOutput
+    match = NO
+    for i=0 to 6
+        if LOG_EVENTS[i]=evt
+            if dropEvent=NO
+                Log {OUT  Slot-}, slot+1, {  Ch:}, chan+1, {  }, evt, { - }, num, { - }, val 
+            else
+                Log {DROP Slot-}, slot+1, {  Ch:}, chan+1, {  }, evt, { - }, num, { - }, val 
+            endif
+            match = YES
+        endif
+    endfor
+    if match=YES
+        Log { }
+    endif
+@End
+
+
+// Displays filtered events on the Log window. 
+// Only event types configured in LOG_EVENTS will be logged.
+//
+@LogFiltered
+    if filtered>-1
+        for i=0 to 6
+            if LOG_EVENTS[i]=srcEvt
+                Log {FLT  Slot:}, filtered+1, {  Ch:}, srcChan+1, {  }, srcEvt, { - }, srcNum, { - }, srcVal 
+            endif
+        endfor
+    endif
+@End
+
+
+// Displays the full configuration on the Log window, for debugging or documentation purposes.
+//
+@LogConfig
+    for i=0 to 99    // clear log window
+        Log { }
+    endfor
+
+    for i=(NUM_SLOTS-1) to 0                    // run backward, because Log screen is adding on top.
+        if inEvt[i]>IN_EVT_OFF
+            Log { }
+            Log {OUT:  }, {Evt:}, outEvt[i], { Ch:}, outChan[i], { Num:}, outNum[i], { Val:}, outVal[i], { ChLo: }, outChanLo[i], { ChHi: }, outChanHi[i], { ChFix: }, outChanFix[i], { NumLo: }, outNumLo[i], { NumHi: }, outNumHi[i], { NumFix: }, outNumFix[i], { ValLo: }, outValLo[i], { ValHi: }, outValHi[i], { ValFix: }, outValFix[i]
+            Log {IN:   }, {Evt:}, inEvt[i],  { Ch:}, inChan[i],  { Num:}, inNum[i],  { Val:}, inVal[i],  { ChLo: }, inChanLo[i],  { ChHi: }, inChanHi[i],  { ChFix: }, inChanFix[i],  { NumLo: }, inNumLo[i],  { NumHi: }, inNumHi[i],  { NumFix: }, inNumFix[i],  { ValLo: }, inValLo[i],  { ValHi: }, inValHi[i],  { ValFix: }, inValFix[i]
+            Log {Slot: }, i+1, { Mode:}, selectionMode[i]
+        endif
+    endfor
+@End
+
+
+@OnShiftDown
+    if page=PAGE_MAIN
+        Call @HandleHoldTrigger
+
+    elseif page=PAGE_SCALE
+        page = PAGE_MAIN
+        Call @UpdatePage
+    endif
+@End
+
+
+@OnAUParameter
+    value = GetAUParameter LastAUParameter
+
+    if LastAUParameter=0 AND value>0
+        Call @HandleHoldTrigger
+    endif
+@End
+
+
+@OnPadDown
+    if page=PAGE_SCALE
+        Call @HandleScalePads
+        Call @UpdatePads
+    endif
+@End
+
+
+@OnKnobChange
+    knob  = LastKnob
+    value = GetKnobValue knob
+    idx   = selSlot 
+
+    if page=PAGE_MAIN
+        if knob=KNOB_SLOT
+            selSlot = Round (TranslateScale value, 0, 127, 0, NUM_SLOTS-1)
+            Call @UpdateKnobValues
+
+        elseif knob=KNOB_MENU
+            value = Round (TranslateScale value, 0, 127, 0, 2)
+            if menuValue<>value
+                menuValue = value
+                if menuValue=0
+                    Call @LogConfig
+                elseif menuValue=1
+                    page = PAGE_MAIN
+                else
+                    page = PAGE_SCALE
+                    Call @UpdatePage
+                    menuValue = 1
+                endif
+            endif
+        
+        elseif knob=KNOB_IN_MODE
+            selectionMode[idx] = Round (TranslateScale value, 0, 127, MODE_SELECT_PLUS, MODE_FILTER)
+            Call @UpdateKnobValues_Out_Aux
+        
+        elseif knob=KNOB_IN_EVT
+            inEvt[idx] = Round (TranslateScale value, 0, 127, IN_EVT_OFF, IN_EVT_CP)
+        
+        elseif knob=KNOB_IN_CHAN
+            inChan[idx] = Round (TranslateScale value, 0, 127, IN_PARAM_ANY, IN_PARAM_RANGE_MINUS)
+            selInKnob   = knob
+            Call @UpdateKnobValues_In_Aux
+        
+        elseif knob=KNOB_IN_NUM
+            inNum[idx]  = Round (TranslateScale value, 0, 127, IN_PARAM_ANY, IN_PARAM_RANGE_MINUS)
+            selInKnob = knob
+            Call @UpdateKnobValues_In_Aux
+        
+        elseif knob=KNOB_IN_VAL
+            inVal[idx] = Round (TranslateScale value, 0, 127, IN_PARAM_ANY, IN_PARAM_NOT_0)
+            selInKnob  = knob
+            Call @UpdateKnobValues_In_Aux
+        endif
+
+        if selInKnob=KNOB_IN_CHAN
+            if knob=KNOB_IN_FIX AND inChan[idx]=IN_PARAM_FIX
+                inChanFix[idx] = Round (TranslateScale value, 0, 127, 0, 15)
+            elseif inChan[idx]=IN_PARAM_RANGE_PLUS OR inChan[idx]=IN_PARAM_RANGE_MINUS
+                if knob=KNOB_IN_LO
+                    inChanLo[idx] = Round (TranslateScale value, 0, 127, 0, 15)
+                elseif knob=KNOB_IN_HI
+                    inChanHi[idx] = Round (TranslateScale value, 0, 127, 0, 15)
+                endif
+            endif
+
+        elseif selInKnob=KNOB_IN_NUM
+            if knob=KNOB_IN_FIX AND inNum[idx]=IN_PARAM_FIX
+                inNumFix[idx] = Round (value)
+            elseif inNum[idx]=IN_PARAM_RANGE_PLUS OR inNum[idx]=IN_PARAM_RANGE_MINUS
+                if knob=KNOB_IN_LO
+                    inNumLo[idx] = Round (value)
+                elseif knob=KNOB_IN_HI
+                    inNumHi[idx] = Round (value)    
+                endif
+            endif
+
+
+        elseif selInKnob=KNOB_IN_VAL
+            if knob=KNOB_IN_FIX AND inVal[idx]=IN_PARAM_FIX
+                inValFix[idx] = Round (value)
+            elseif inVal[idx]=IN_PARAM_RANGE_PLUS OR inVal[idx]=IN_PARAM_RANGE_MINUS
+                if knob=KNOB_IN_LO
+                    inValLo[idx] = Round (value)
+                elseif knob=KNOB_IN_HI
+                    inValHi[idx] = Round (value)
+                endif
+            endif
+
+        endif
+
+        if selectionMode<MODE_FILTER
+            if knob=KNOB_OUT_EVT
+                outEvt[idx]  = Round (TranslateScale value, 0, 127, OUT_EVT_THRU, OUT_EVT_CP)
+            elseif knob=KNOB_OUT_CHAN
+                outChan[idx] = Round (TranslateScale value, 0, 127, 0, NUM_TOOLS_CHAN-1)
+                selOutKnob   = knob
+                Call @UpdateKnobValues_Out_Aux
+            elseif knob=KNOB_OUT_NUM
+                outNum[idx] = Round (TranslateScale value, 0, 127, 0, NUM_TOOLS_NUM-1)
+                selOutKnob  = knob
+                Call @UpdateKnobValues_Out_Aux
+            elseif knob=KNOB_OUT_VAL
+                outVal[idx] = Round (TranslateScale value, 0, 127, 0, NUM_TOOLS_VAL-1)
+                selOutKnob  = knob
+                Call @UpdateKnobValues_Out_Aux
+            elseif knob=KNOB_OUT_DROP
+                outDrop[idx] = Round (TranslateScale value, 0, 127, OUT_DROP_NEVER, OUT_DROP_RND)
+                selOutKnob   = knob
+                Call @UpdateKnobValues_Out_Aux
+            elseif knob=KNOB_OUT_SCALE
+                outScale[idx] = Round (TranslateScale value, 0, 127, 0, NUM_SCALES-1)
+                selOutKnob    = knob
+                Call @UpdateKnobValues_Out_Aux
+            endif
+
+            if selOutKnob=KNOB_OUT_CHAN
+                v = outChan[idx]
+                if knob=KNOB_OUT_FIX AND (v=OUT_CHAN_FIX OR v=OUT_CHAN_ADD OR v=OUT_CHAN_SUB OR v=OUT_NUM_INC OR v=OUT_NUM_DEC OR v=OUT_NUM_MEANDER)
+                    outChanFix[idx] = Round (TranslateScale value, 0, 127, 0, 15)
+                endif
+                if knob=KNOB_OUT_LO AND (v=OUT_CHAN_SUB OR v=OUT_CHAN_INC OR v=OUT_CHAN_DEC OR v=OUT_CHAN_MEANDER OR v=OUT_CHAN_RND)
+                    outChanLo[idx] = Round (TranslateScale value, 0, 127, 0, 15)
+                endif
+                if knob=KNOB_OUT_HI AND (v=OUT_CHAN_ADD OR v=OUT_CHAN_INC OR v=OUT_CHAN_DEC OR v=OUT_CHAN_MEANDER OR v=OUT_CHAN_RND)
+                    outChanHi[idx] = Round (TranslateScale value, 0, 127, 0, 15)
+                endif
+
+            elseif selOutKnob=KNOB_OUT_NUM
+                v = outNum[idx]
+                if knob=KNOB_OUT_FIX AND (v=OUT_NUM_FIX OR v=OUT_NUM_ADD OR v=OUT_NUM_SUB OR v=OUT_NUM_INC OR v=OUT_NUM_DEC OR v=OUT_NUM_MEANDER OR v=OUT_NUM_CURVE)
+                    outNumFix[idx]  = Round (value)
+                endif
+                if knob=KNOB_OUT_LO AND (v=OUT_NUM_SUB OR v=OUT_NUM_INC OR v=OUT_NUM_DEC OR v=OUT_NUM_MEANDER OR v=OUT_NUM_SCALE OR v=OUT_NUM_CURVE OR v=OUT_NUM_INV OR v=OUT_NUM_RND)
+                    outNumLo[idx]  = Round (value)
+                endif
+                if knob=KNOB_OUT_HI AND (v=OUT_NUM_ADD OR v=OUT_NUM_INC OR v=OUT_NUM_DEC OR v=OUT_NUM_MEANDER OR v=OUT_NUM_SCALE OR v=OUT_NUM_CURVE OR v=OUT_NUM_INV OR v=OUT_NUM_RND)
+                    outNumHi[idx]  = Round (value)
+                endif
+
+            elseif selOutKnob=KNOB_OUT_VAL
+                v = outVal[idx]
+                if knob=KNOB_OUT_FIX AND (v=OUT_VAL_FIX OR v=OUT_VAL_ADD OR v=OUT_VAL_SUB OR v=OUT_NUM_INC OR v=OUT_NUM_DEC OR v=OUT_NUM_MEANDER OR v=OUT_VAL_QUANT OR v=OUT_VAL_CURVE)
+                    outValFix[idx]  = Round (value)
+                endif
+                if knob=KNOB_OUT_LO AND (v=OUT_VAL_SUB OR v=OUT_VAL_INC OR v=OUT_VAL_DEC OR v=OUT_VAL_MEANDER OR v=OUT_VAL_SCALE OR v=OUT_VAL_CURVE OR v=OUT_VAL_INV OR v=OUT_VAL_RND OR v=OUT_VAL_GATE OR v=OUT_VAL_LATCH)
+                    outValLo[idx]  = Round (value)
+                endif
+                if knob=KNOB_OUT_HI AND (v=OUT_VAL_ADD OR v=OUT_VAL_INC OR v=OUT_VAL_DEC OR v=OUT_VAL_MEANDER OR v=OUT_VAL_SCALE OR v=OUT_VAL_CURVE OR v=OUT_VAL_INV OR v=OUT_VAL_RND OR v=OUT_VAL_GATE OR v=OUT_VAL_LATCH)
+                    outValHi[idx]  = Round (value)
+                endif
+
+            elseif selOutKnob=KNOB_OUT_DROP AND knob=KNOB_OUT_FIX
+                v=outDrop[idx]
+                if v=OUT_DROP_PLUS OR v=OUT_DROP_MINUS
+                    outDropStep[idx] = Round (TranslateScale value, 0, 127, 2, 16)
+                elseif v=OUT_DROP_RND
+                    outDropRnd[idx]  = Round (TranslateScale value, 0, 127, 0, 100)
+                endif
+
+            elseif selOutKnob=KNOB_OUT_SCALE
+                if knob=KNOB_OUT_LO
+                    scaleAnchor[idx] = Round (TranslateScale value, 0, 127, 0, 10)
+                elseif knob=KNOB_OUT_HI
+                    scaleRoot[idx] = Round (TranslateScale value, 0, 127, 0, 11)
+                elseif knob=KNOB_OUT_FIX
+                    scaleMapping[idx] = Round (TranslateScale value, 0, 127, SCALE_QUANTIZE, SCALE_STEP)
+                    Call @UpdateKnobValues_Scale_Aux
+                endif
+            endif
+        endif
+
+    elseif page=PAGE_SCALE
+        if knob=KNOB_EDIT_SCALE
+            value = Round (TranslateScale value, 0, 127, 1, IDX_CUSTOM_SCALE)
+            Call @SelectCustomScale
+        endif
+    endif
+
+    Call @UpdateKnobLabels
+@End
+
+
+@UpdateKnobValues
+    if page=PAGE_MAIN
+        if LastKnob<>KNOB_SLOT
+            SetKnobValue KNOB_SLOT,  TranslateScale selSlot,  0, NUM_SLOTS-1,  0, 127
+        endif
+        SetKnobValue KNOB_MENU, 63
+
+        idx = selSlot
+        SetKnobValue KNOB_IN_MODE,  TranslateScale selectionMode[idx], MODE_SELECT_PLUS, MODE_FILTER, 0, 127
+
+        SetKnobValue KNOB_IN_EVT,   TranslateScale inEvt[idx], IN_EVT_OFF,   IN_EVT_CP,            0, 127
+        SetKnobValue KNOB_IN_CHAN,  TranslateScale inChan[idx],IN_PARAM_ANY, IN_PARAM_RANGE_MINUS, 0, 127
+        SetKnobValue KNOB_IN_NUM,   TranslateScale inNum[idx], IN_PARAM_ANY, IN_PARAM_RANGE_MINUS, 0, 127
+        SetKnobValue KNOB_IN_VAL,   TranslateScale inVal[idx], IN_PARAM_ANY, IN_PARAM_NOT_0,       0, 127
+
+        SetKnobValue KNOB_OUT_EVT,   TranslateScale outEvt[idx],   OUT_EVT_THRU, OUT_EVT_CP, 0, 127
+        SetKnobValue KNOB_OUT_CHAN,  TranslateScale outChan[idx],  0, NUM_TOOLS_CHAN-1,      0, 127
+        SetKnobValue KNOB_OUT_NUM,   TranslateScale outNum[idx],   0, NUM_TOOLS_NUM-1,       0, 127
+        SetKnobValue KNOB_OUT_VAL,   TranslateScale outVal[idx],   0, NUM_TOOLS_VAL-1,       0, 127
+        SetKnobValue KNOB_OUT_DROP,  TranslateScale outDrop[idx],  0, OUT_DROP_RND,          0, 127
+        SetKnobValue KNOB_OUT_SCALE, TranslateScale outScale[idx], 0, NUM_SCALES-1,          0, 127
+
+        Call @UpdateKnobValues_In_Aux    
+        Call @UpdateKnobValues_Out_Aux    
+
+    elseif page=PAGE_SCALE
+        SetKnobValue KNOB_EDIT_SCALE, TranslateScale IDX_CUSTOM_SCALE, 1, IDX_CUSTOM_SCALE, 0, 127
+        for i=1 to 3
+            SetKnobValue i, 0
+        endfor
+    endif
+@End
+
+
+@UpdateKnobValues_In_Aux
+    SetKnobValue KNOB_IN_FIX,  0
+    SetKnobValue KNOB_IN_LO,   0
+    SetKnobValue KNOB_IN_HI,   0
+
+    idx = selSlot
+    if selInKnob=KNOB_IN_CHAN
+        v = inChan[idx]
+        if v=IN_PARAM_FIX
+            SetKnobValue KNOB_IN_FIX,  TranslateScale inChanFix[idx], 0, 15, 0, 127
+        elseif v=IN_PARAM_RANGE_PLUS OR v=IN_PARAM_RANGE_MINUS
+            SetKnobValue KNOB_IN_LO,   TranslateScale inChanLo[idx],  0, 15, 0, 127
+            SetKnobValue KNOB_IN_HI,   TranslateScale inChanHi[idx],  0, 15, 0, 127
+        endif
+
+    elseif selInKnob=KNOB_IN_NUM
+        v = inNum[idx]
+        if v=IN_PARAM_FIX
+            SetKnobValue KNOB_IN_FIX,  TranslateScale inNumFix[idx], 0, 127, 0, 127
+        elseif v=IN_PARAM_RANGE_PLUS OR v=IN_PARAM_RANGE_MINUS
+            SetKnobValue KNOB_IN_LO,   TranslateScale inNumLo[idx],  0, 127, 0, 127
+            SetKnobValue KNOB_IN_HI,   TranslateScale inNumHi[idx],  0, 127, 0, 127
+        endif
+
+    elseif selInKnob=KNOB_IN_VAL
+        v = inVal[idx]
+        if v=IN_PARAM_FIX
+            SetKnobValue KNOB_IN_FIX,  TranslateScale inValFix[idx], 0, 127, 0, 127
+        elseif v=IN_PARAM_RANGE_PLUS OR v=IN_PARAM_RANGE_MINUS
+            SetKnobValue KNOB_IN_LO,   TranslateScale inValLo[idx],  0, 127, 0, 127
+            SetKnobValue KNOB_IN_HI,   TranslateScale inValHi[idx],  0, 127, 0, 127
+        endif
+    endif
+@End
+
+
+@UpdateKnobValues_Out_Aux
+    if selectionMode<MODE_FILTER
+        SetKnobValue KNOB_OUT_LO, 0
+        SetKnobValue KNOB_OUT_HI, 0
+        SetKnobValue KNOB_OUT_FIX, 0
+
+        idx = selSlot
+        if selOutKnob=KNOB_OUT_CHAN
+            v = outChan[idx]
+            if v=OUT_CHAN_FIX OR v=OUT_CHAN_ADD OR v=OUT_CHAN_SUB OR v=OUT_NUM_INC OR v=OUT_NUM_DEC OR v=OUT_NUM_MEANDER
+                SetKnobValue KNOB_OUT_FIX,  TranslateScale outChanFix[idx], 0, 15, 0, 127
+            endif
+            if v=OUT_CHAN_SUB OR v=OUT_CHAN_INC OR v=OUT_CHAN_DEC OR v=OUT_CHAN_MEANDER OR v=OUT_CHAN_RND
+                SetKnobValue KNOB_OUT_LO,   TranslateScale outChanLo[idx],  0, 15, 0, 127
+            endif
+            if v=OUT_CHAN_ADD OR v=OUT_CHAN_INC OR v=OUT_CHAN_DEC OR v=OUT_CHAN_MEANDER OR v=OUT_CHAN_RND
+                SetKnobValue KNOB_OUT_HI,   TranslateScale outChanHi[idx],  0, 15, 0, 127
+            endif
+
+        elseif selOutKnob=KNOB_OUT_NUM
+            v = outNum[idx]
+            if v=OUT_NUM_FIX OR v=OUT_NUM_ADD OR v=OUT_NUM_SUB OR v=OUT_NUM_INC OR v=OUT_NUM_DEC OR v=OUT_NUM_MEANDER OR v=OUT_NUM_CURVE
+                SetKnobValue KNOB_OUT_FIX,  TranslateScale outNumFix[idx],  0, 127, 0, 127
+            endif
+            if v=OUT_NUM_SUB OR v=OUT_NUM_INC OR v=OUT_NUM_DEC OR v=OUT_NUM_MEANDER OR v=OUT_NUM_SCALE OR v=OUT_NUM_CURVE OR v=OUT_NUM_INV OR v=OUT_NUM_RND
+                SetKnobValue KNOB_OUT_LO,   TranslateScale outNumLo[idx],   0, 127, 0, 127
+            endif
+            if v=OUT_NUM_ADD OR v=OUT_NUM_INC OR v=OUT_NUM_DEC OR v=OUT_NUM_MEANDER OR v=OUT_NUM_SCALE OR v=OUT_NUM_CURVE OR v=OUT_NUM_INV OR v=OUT_NUM_RND
+                SetKnobValue KNOB_OUT_HI,   TranslateScale outNumHi[idx],   0, 127, 0, 127
+            endif
+
+        elseif selOutKnob=KNOB_OUT_VAL
+            v = outVal[idx]
+            if v=OUT_VAL_FIX OR v=OUT_VAL_ADD OR v=OUT_VAL_SUB OR v=OUT_NUM_INC OR v=OUT_NUM_DEC OR v=OUT_NUM_MEANDER OR v=OUT_VAL_QUANT OR v=OUT_VAL_CURVE
+                SetKnobValue KNOB_OUT_FIX,  TranslateScale outValFix[idx],  0, 127, 0, 127
+            endif
+            if v=OUT_VAL_SUB OR v=OUT_VAL_INC OR v=OUT_VAL_DEC OR v=OUT_VAL_MEANDER OR v=OUT_VAL_SCALE OR v=OUT_VAL_CURVE OR v=OUT_VAL_INV OR v=OUT_VAL_RND OR v=OUT_VAL_GATE OR v=OUT_VAL_LATCH
+                SetKnobValue KNOB_OUT_LO,   TranslateScale outValLo[idx],   0, 127, 0, 127
+            endif
+            if v=OUT_VAL_ADD OR v=OUT_VAL_INC OR v=OUT_VAL_DEC OR v=OUT_VAL_MEANDER OR v=OUT_VAL_SCALE OR v=OUT_VAL_CURVE OR v=OUT_VAL_INV OR v=OUT_VAL_RND OR v=OUT_VAL_GATE OR v=OUT_VAL_LATCH
+                SetKnobValue KNOB_OUT_HI,   TranslateScale outValHi[idx],   0, 127, 0, 127
+            endif
+
+        elseif selOutKnob=KNOB_OUT_DROP
+            v=outDrop[idx]
+            if v=OUT_DROP_PLUS OR v=OUT_DROP_MINUS
+                SetKnobValue KNOB_OUT_FIX, Round (TranslateScale outDropStep[idx], 2, 15, 0, 127)
+            elseif v=OUT_DROP_RND
+                SetKnobValue KNOB_OUT_FIX, Round (TranslateScale outDropRnd[idx], 0, 100, 0, 127)
+            endif
+        
+        elseif selOutKnob=KNOB_OUT_SCALE
+            Call @UpdateKnobValues_Scale_Aux
+        endif
+    
+    elseif selectionMode=MODE_FILTER
+        for i=11 to 21
+            SetKnobValue i, 0
+        endfor
+    endif
+@End
+
+
+@UpdateKnobValues_Scale_Aux
+    if LastKnob<>KNOB_OUT_FIX
+        SetKnobValue KNOB_OUT_FIX, TranslateScale scaleMapping[idx], SCALE_QUANTIZE, SCALE_STEP, 0, 127
+    endif
+    if scaleMapping[idx]=SCALE_QUANTIZE
+        SetKnobValue KNOB_OUT_LO, 0
+    else
+        SetKnobValue KNOB_OUT_LO, TranslateScale scaleAnchor[idx], 0, 10, 0, 127
+    endif
+    SetKnobValue KNOB_OUT_HI, TranslateScale scaleRoot[idx], 0, 11, 0, 127
+@End
+
+
+@UpdateKnobLabels
+    if page=PAGE_MAIN
+        Call @UpdateKnobLabels_Main
+    elseif page=PAGE_SCALE
+        Call @UpdateKnobLabels_Scale
+    endif
+@End
+
+
+@UpdateKnobLabels_Main
+    LabelKnob KNOB_SLOT, {Slot:}, selSlot+1
+
+    if menuValue=0
+        LabelKnob KNOB_MENU, {Slot Info}
+    elseif menuValue=1
+        LabelKnob KNOB_MENU, {Menu}
+    elseif menuValue=2
+        LabelKnob KNOB_MENU, {Edit Scale}
+    endif
+
+    if selectionMode[selSlot]=MODE_SELECT_PLUS
+        LabelKnob KNOB_IN_MODE, {Mode:Sel+}
+    elseif selectionMode[selSlot]=MODE_SELECT_MINUS
+        LabelKnob KNOB_IN_MODE, {Mode:Sel-}
+    elseif selectionMode[selSlot]=MODE_FILTER
+        LabelKnob KNOB_IN_MODE, {Mode:Flt}
+    endif
+
+    idx = selSlot
+    v = inEvt[idx]
+    if v=IN_EVT_OFF
+        LabelKnob KNOB_IN_EVT, {Evt:OFF}
+    elseif v=IN_EVT_ALL
+        LabelKnob KNOB_IN_EVT, {Evt:Any}
+    elseif v=IN_EVT_NOTE
+        LabelKnob KNOB_IN_EVT, {Evt:Note}
+    elseif v=IN_EVT_CC
+        LabelKnob KNOB_IN_EVT, {Evt:CC}
+    elseif v=IN_EVT_PC
+        LabelKnob KNOB_IN_EVT, {Evt:PC}
+    elseif v=IN_EVT_PB
+        LabelKnob KNOB_IN_EVT, {Evt:PB}
+    elseif v=IN_EVT_PP
+        LabelKnob KNOB_IN_EVT, {Evt:PP}
+    elseif v=IN_EVT_CP
+        LabelKnob KNOB_IN_EVT, {Evt:CP}
+    endif
+
+    v = inChan[idx]
+    if v=IN_PARAM_ANY
+        LabelKnob KNOB_IN_CHAN, {Ch:Any}
+    elseif v=IN_PARAM_FIX
+        LabelKnob KNOB_IN_CHAN, {Ch:Fix}
+    elseif v=IN_PARAM_RANGE_PLUS
+        LabelKnob KNOB_IN_CHAN, {Ch:Rng+}
+    elseif v=IN_PARAM_RANGE_MINUS
+        LabelKnob KNOB_IN_CHAN, {Ch:Rng-}
+    endif
+
+    v = inNum[idx]
+    if v=IN_PARAM_ANY
+        LabelKnob KNOB_IN_NUM, {Num:Any}
+    elseif v=IN_PARAM_FIX
+        LabelKnob KNOB_IN_NUM, {Num:Fix}
+    elseif v=IN_PARAM_RANGE_PLUS
+        LabelKnob KNOB_IN_NUM, {Num:Rng+}
+    elseif v=IN_PARAM_RANGE_MINUS
+        LabelKnob KNOB_IN_NUM, {Num:Rng-}
+    endif
+
+    v = inVal[idx]
+    if v=IN_PARAM_ANY  
+        LabelKnob KNOB_IN_VAL,  {Val:Any}
+    elseif v=IN_PARAM_FIX
+        LabelKnob KNOB_IN_VAL,  {Val:Fix}
+    elseif v=IN_PARAM_RANGE_PLUS
+        LabelKnob KNOB_IN_VAL,  {Val:Rng+}
+    elseif v=IN_PARAM_RANGE_MINUS
+        LabelKnob KNOB_IN_VAL,  {Val:Rng-}
+    elseif v=IN_PARAM_NOT_0
+        LabelKnob KNOB_IN_VAL,  {Val:>0}
+    endif
+
+    LabelKnob KNOB_IN_FIX,  { }
+    LabelKnob KNOB_IN_LO,   { }
+    LabelKnob KNOB_IN_HI,   { }
+
+    if selInKnob=KNOB_IN_CHAN
+        v = inChan[idx]
+        if v=IN_PARAM_FIX
+            LabelKnob KNOB_IN_FIX, {C-Fix:}, inChanFix[idx]+1
+        elseif v=IN_PARAM_RANGE_PLUS OR v=IN_PARAM_RANGE_MINUS
+            LabelKnob KNOB_IN_LO,  {C-Lo:},  inChanLo[idx]+1
+            LabelKnob KNOB_IN_HI,  {C-Hi:},  inChanHi[idx]+1
+        endif
+    elseif selInKnob=KNOB_IN_NUM
+        v = inNum[idx]
+        if v=IN_PARAM_FIX
+            LabelKnob KNOB_IN_FIX, {N-Fix:}, inNumFix[idx]
+        elseif v=IN_PARAM_RANGE_PLUS OR v=IN_PARAM_RANGE_MINUS
+            LabelKnob KNOB_IN_LO,  {N-Lo:},  inNumLo[idx]
+            LabelKnob KNOB_IN_HI,  {N-Hi:},  inNumHi[idx]
+        endif
+    elseif selInKnob=KNOB_IN_VAL
+        v = inVal[idx]
+        if v=IN_PARAM_FIX
+            LabelKnob KNOB_IN_FIX, {V-Fix:}, inValFix[idx]
+        elseif v=IN_PARAM_RANGE_PLUS OR v=IN_PARAM_RANGE_MINUS
+            LabelKnob KNOB_IN_LO,  {V-Lo:},  inValLo[idx]
+            LabelKnob KNOB_IN_HI,  {V-Hi:},  inValHi[idx]
+        endif
+    endif
+
+    if selectionMode<MODE_FILTER
+        v = outEvt[idx]
+        if v=OUT_EVT_THRU
+            LabelKnob KNOB_OUT_EVT, {Evt:Thru}
+        elseif v=OUT_EVT_NOTE
+            LabelKnob KNOB_OUT_EVT, {Evt:Note}
+        elseif v=OUT_EVT_CC
+            LabelKnob KNOB_OUT_EVT, {Evt:CC}
+        elseif v=OUT_EVT_PC
+            LabelKnob KNOB_OUT_EVT, {Evt:PC}
+        elseif v=OUT_EVT_PB
+            LabelKnob KNOB_OUT_EVT, {Evt:PB}
+        elseif v=OUT_EVT_PP
+            LabelKnob KNOB_OUT_EVT, {Evt:PP}
+        elseif v=OUT_EVT_CP
+            LabelKnob KNOB_OUT_EVT, {Evt:CP}
+        endif
+
+        v = outChan[idx]
+        if v=OUT_CHAN_THRU
+            LabelKnob KNOB_OUT_CHAN, {Ch:Thru}
+        elseif v=OUT_CHAN_FIX
+            LabelKnob KNOB_OUT_CHAN, {Ch:Fix}
+        elseif v=OUT_CHAN_ADD
+            LabelKnob KNOB_OUT_CHAN, {Ch:Add}
+        elseif v=OUT_CHAN_SUB
+            LabelKnob KNOB_OUT_CHAN, {Ch:Sub}
+        elseif v=OUT_CHAN_INC
+            LabelKnob KNOB_OUT_CHAN, {Ch:Inc}
+        elseif v=OUT_CHAN_DEC
+            LabelKnob KNOB_OUT_CHAN, {Ch:Dec}
+        elseif v=OUT_CHAN_MEANDER
+            LabelKnob KNOB_OUT_CHAN, {Ch:Mea}
+        elseif v=OUT_CHAN_RND
+            LabelKnob KNOB_OUT_CHAN, {Ch:Rnd}
+        endif
+
+        v = outNum[idx]
+        if v=OUT_NUM_THRU
+            LabelKnob KNOB_OUT_NUM, {Num:Thru}
+        elseif v=OUT_NUM_FIX
+            LabelKnob KNOB_OUT_NUM, {Num:Fix}
+        elseif v=OUT_NUM_ADD
+            LabelKnob KNOB_OUT_NUM, {Num:Add}
+        elseif v=OUT_NUM_SUB
+            LabelKnob KNOB_OUT_NUM, {Num:Sub}
+        elseif v=OUT_NUM_INC
+            LabelKnob KNOB_OUT_NUM, {Num:Inc}
+        elseif v=OUT_NUM_DEC
+            LabelKnob KNOB_OUT_NUM, {Num:Dec}
+        elseif v=OUT_NUM_MEANDER
+            LabelKnob KNOB_OUT_NUM, {Num:Mea}
+        elseif v=OUT_NUM_SCALE
+            LabelKnob KNOB_OUT_NUM, {Num:Scale}
+        elseif v=OUT_NUM_CURVE
+            LabelKnob KNOB_OUT_NUM, {Num:Curve}
+        elseif v=OUT_NUM_INV
+            LabelKnob KNOB_OUT_NUM, {Num:Inv}
+        elseif v=OUT_NUM_RND
+            LabelKnob KNOB_OUT_NUM, {Num:Rnd}
+        elseif v=OUT_NUM_VAL
+            LabelKnob KNOB_OUT_NUM, {Num:Val}
+        endif
+
+        v = outVal[idx]
+        if v=OUT_VAL_THRU
+            LabelKnob KNOB_OUT_VAL, {Val:Thru}
+        elseif v=OUT_VAL_FIX
+            LabelKnob KNOB_OUT_VAL, {Val:Fix}
+        elseif v=OUT_VAL_ADD
+            LabelKnob KNOB_OUT_VAL, {Val:Add}
+        elseif v=OUT_VAL_SUB
+            LabelKnob KNOB_OUT_VAL, {Val:Sub}
+        elseif v=OUT_VAL_INC
+            LabelKnob KNOB_OUT_VAL, {Val:Inc}
+        elseif v=OUT_VAL_DEC
+            LabelKnob KNOB_OUT_VAL, {Val:Dec}
+        elseif v=OUT_VAL_MEANDER
+            LabelKnob KNOB_OUT_VAL, {Val:Mea}
+        elseif v=OUT_VAL_SCALE
+            LabelKnob KNOB_OUT_VAL, {Val:Scale}
+        elseif v=OUT_VAL_CURVE
+            LabelKnob KNOB_OUT_VAL, {Val:Curve}
+        elseif v=OUT_VAL_INV
+            LabelKnob KNOB_OUT_VAL, {Val:Inv}
+        elseif v=OUT_VAL_QUANT
+            LabelKnob KNOB_OUT_VAL, {Val:Quant}
+        elseif v=OUT_VAL_RND
+            LabelKnob KNOB_OUT_VAL, {Val:Rnd}
+        elseif v=OUT_VAL_NUM
+            LabelKnob KNOB_OUT_VAL, {Val:Num}
+        elseif v=OUT_VAL_GATE
+            LabelKnob KNOB_OUT_VAL, {Val:Gate}
+        elseif v=OUT_VAL_LATCH
+            LabelKnob KNOB_OUT_VAL, {Val:Latch}
+        endif
+
+        Call @UpdateKnobLabels_Scale
+
+        v=outDrop[idx]
+        if v=OUT_DROP_NEVER
+            LabelKnob KNOB_OUT_DROP, {Drop:Never}
+        elseif v=OUT_DROP_PLUS
+            LabelKnob KNOB_OUT_DROP, {Drop:+}
+        elseif v=OUT_DROP_MINUS
+            LabelKnob KNOB_OUT_DROP, {Drop:-}
+        elseif v=OUT_DROP_RND
+            LabelKnob KNOB_OUT_DROP, {Drop:Rnd}
+        endif
+
+        LabelKnob KNOB_OUT_FIX,  { }
+        LabelKnob KNOB_OUT_LO,   { }
+        LabelKnob KNOB_OUT_HI,   { }
+
+        if selOutKnob=KNOB_OUT_CHAN
+            v = outChan[idx]
+            if v=OUT_CHAN_FIX OR v=OUT_CHAN_ADD OR v=OUT_CHAN_SUB OR v=OUT_NUM_INC OR v=OUT_NUM_DEC OR v=OUT_NUM_MEANDER
+                LabelKnob KNOB_OUT_FIX, {C-Fix:}, outChanFix[idx]+1
+            endif
+            if v=OUT_CHAN_SUB OR v=OUT_CHAN_INC OR v=OUT_CHAN_DEC OR v=OUT_CHAN_MEANDER OR v=OUT_CHAN_RND
+                LabelKnob KNOB_OUT_LO,  {C-Lo:}, outChanLo[idx]+1
+            endif
+            if v=OUT_CHAN_ADD OR v=OUT_CHAN_INC OR v=OUT_CHAN_DEC OR v=OUT_CHAN_MEANDER OR v=OUT_CHAN_RND
+                LabelKnob KNOB_OUT_HI,  {C-Hi:}, outChanHi[idx]+1
+            endif
+
+        elseif selOutKnob=KNOB_OUT_NUM
+            v = outNum[idx]
+            if v=OUT_NUM_FIX OR v=OUT_NUM_ADD OR v=OUT_NUM_SUB OR v=OUT_NUM_INC OR v=OUT_NUM_DEC OR v=OUT_NUM_MEANDER OR v=OUT_NUM_CURVE
+                LabelKnob KNOB_OUT_FIX, {N-Fix:}, outNumFix[idx]
+            endif
+            if v=OUT_NUM_SUB OR v=OUT_NUM_INC OR v=OUT_NUM_DEC OR v=OUT_NUM_MEANDER OR v=OUT_NUM_SCALE OR v=OUT_NUM_CURVE OR v=OUT_NUM_INV OR v=OUT_NUM_RND
+                LabelKnob KNOB_OUT_LO,  {N-Lo:}, outNumLo[idx]
+            endif
+            if v=OUT_NUM_ADD OR v=OUT_NUM_INC OR v=OUT_NUM_DEC OR v=OUT_NUM_MEANDER OR v=OUT_NUM_SCALE OR v=OUT_NUM_CURVE OR v=OUT_NUM_INV OR v=OUT_NUM_RND
+                LabelKnob KNOB_OUT_HI,  {N-Hi:}, outNumHi[idx]
+            endif
+
+        elseif selOutKnob=KNOB_OUT_VAL
+            v = outVal[idx]
+            if v=OUT_VAL_FIX OR v=OUT_VAL_ADD OR v=OUT_VAL_SUB OR v=OUT_NUM_INC OR v=OUT_NUM_DEC OR v=OUT_NUM_MEANDER OR v=OUT_VAL_QUANT OR v=OUT_VAL_CURVE
+                LabelKnob KNOB_OUT_FIX, {V-Fix:}, outValFix[idx]
+            endif
+            if v=OUT_VAL_SUB OR v=OUT_VAL_INC OR v=OUT_VAL_DEC OR v=OUT_VAL_MEANDER OR v=OUT_VAL_SCALE OR v=OUT_VAL_CURVE OR v=OUT_VAL_INV OR v=OUT_VAL_RND OR v=OUT_VAL_GATE OR v=OUT_VAL_LATCH
+                LabelKnob KNOB_OUT_LO,  {V-Lo:}, outValLo[idx]
+            endif
+            if v=OUT_VAL_ADD OR v=OUT_VAL_INC OR v=OUT_VAL_DEC OR v=OUT_VAL_MEANDER OR v=OUT_VAL_SCALE OR v=OUT_VAL_CURVE OR v=OUT_VAL_INV OR v=OUT_VAL_RND OR v=OUT_VAL_GATE OR v=OUT_VAL_LATCH
+                LabelKnob KNOB_OUT_HI,  {V-Hi:}, outValHi[idx]
+            endif
+
+        elseif selOutKnob=KNOB_OUT_DROP
+            v=outDrop[idx]
+            if v=OUT_DROP_PLUS OR v=OUT_DROP_MINUS
+                LabelKnob KNOB_OUT_FIX, {Drop:}, outDropStep[idx]-1
+            elseif v=OUT_DROP_RND
+                LabelKnob KNOB_OUT_FIX, {Drop:}, 100-outDropRnd[idx]
+            endif
+        
+        elseif selOutKnob=KNOB_OUT_SCALE
+            if scaleMapping[idx]=SCALE_QUANTIZE
+                LabelKnob KNOB_OUT_FIX, {Map:Quant}
+                LabelKnob KNOB_OUT_LO, { }
+            elseif scaleMapping[idx]=SCALE_STEP
+                LabelKnob KNOB_OUT_FIX, {Map:Step}
+                LabelKnob KNOB_OUT_LO,  {Base:}, (scaleAnchor[idx] * 12)
+            endif
+            LabelKnob KNOB_OUT_HI, {Root:}, (NoteName scaleRoot[idx])
+        endif
+
+    elseif selectionMode=MODE_FILTER
+        for i=11 to 21
+            LabelKnob i, { }
+        endfor 
+    endif
+@End
+
+
+@UpdateKnobLabels_Scale
+    if page=PAGE_MAIN
+        v    = outScale[idx]
+        knob = KNOB_OUT_SCALE
+    else
+        for i=0 to 3
+            LabelKnob i, { }
+        endfor
+        v    = editScale
+        knob = KNOB_EDIT_SCALE
+    endif
+
+    if v=0
+        LabelKnob knob, {Scale:Off}
+    elseif v=1                                  
+        LabelKnob knob, {Major}
+    elseif v=2                                   
+        LabelKnob knob, {Major Pent}
+    elseif v=3                                   
+        LabelKnob knob, {Minor Pent}
+    elseif v=4                                   
+        LabelKnob knob, {Min-6 Pent}
+    elseif v=5 
+        LabelKnob knob, {Blues}
+    elseif v=6 
+        LabelKnob knob, {Pelog}    
+    elseif v=7 
+        LabelKnob knob, {Hirajoshi}
+    elseif v=8 
+        LabelKnob knob, {Kumoi}        
+    elseif v=9 
+        LabelKnob knob, {Mel Minor}
+    elseif v=10
+        LabelKnob knob, {Harm Minor}
+    elseif v=11
+        LabelKnob knob, {Dbl Harm}
+    elseif v=12
+        LabelKnob knob, {Hung Min}
+    elseif v=13
+        LabelKnob knob, {Neapol Min}
+    elseif v=14
+        LabelKnob knob, {Neapol Maj}
+    elseif v=15 
+        LabelKnob knob, {Oriental}
+    elseif v=16
+        LabelKnob knob, {Enigmatic}
+    elseif v=17
+        LabelKnob knob, {Altered}
+    elseif v=18
+        LabelKnob knob, {Diminshed}
+    elseif v=19
+        LabelKnob knob, {Whole Tone}
+    elseif v=20
+        LabelKnob knob, {Prometheus}
+    elseif v=21
+        LabelKnob knob, {Augmented}
+    elseif v=22
+        LabelKnob knob, {Messiaen 3}
+    elseif v=23
+        LabelKnob knob, {Fifths}
+    elseif v=24                                 
+        LabelKnob knob, {1-3-5}
+    elseif v=25                                  
+        LabelKnob knob, {1-3-5-7}
+    elseif v=26
+        LabelKnob knob, {Custom}
+    endif
+@End
+
+
+@UpdatePads
+    LabelPad  1, {b2}
+    LabelPad  2, {b3}
+    LabelPad  4, {b5}
+    LabelPad  5, {b6}
+    LabelPad  6, {b7}
+    LabelPad  8, {1}
+    LabelPad  9, {2}
+    LabelPad 10, {3}
+    LabelPad 11, {4}
+    LabelPad 12, {5}
+    LabelPad 13, {6}
+    LabelPad 14, {7}
+
+    for i=0 to 15
+        LatchPad i, NO
+    endfor
+
+    for i=0 to scaleLengths[IDX_CUSTOM_SCALE]-1
+        step = scales[(IDX_CUSTOM_SCALE * 12) + i]
+        pad  = PAD_MAP[step]
+        LatchPad pad, YES
+    endfor
+@End
+
+
+@UpdatePage
+    if page=PAGE_MAIN
+        ShowLayout 1
+    elseif page=PAGE_SCALE
+        ShowLayout 2
+        Call @UpdatePads
+    endif
+
+    Call @UpdateTitle
+    Call @UpdateKnobValues
+    Call @UpdateKnobLabels
+@End
+
+
+@UpdateTitle
+    if page=PAGE_MAIN
+        if holdState=HOLD_STATE_OFF
+            LabelKnobs {3E Event Matrix}
+        elseif holdState=HOLD_STATE_LATCH
+            LabelKnobs {3E Event Matrix      (Hold Latch Active)}
+        elseif holdState=HOLD_STATE_CAPTURE
+            LabelKnobs {3E Event Matrix      (Hold Capture Active)}
+        endif
+
+    elseif page=PAGE_SCALE
+        LabelPads {Edit Custom Scale}
+        LabelKnobs {Load Scale}
+    endif
+@End
+
+
+@DefineConstants
+                                    // In fields
+    MODE_SELECT_PLUS     = 0        // Select events for processing, let others thru 
+    MODE_SELECT_MINUS    = 1        // Select events for processing, block others for this slot
+    MODE_FILTER          = 2        // Filter matching events, let others thru
+
+    IN_EVT_OFF           = 0        // Parameters for In-Evt
+    IN_EVT_ALL           = 1   
+    IN_EVT_NOTE          = 2
+    IN_EVT_CC            = 3
+    IN_EVT_PC            = 4
+    IN_EVT_PB            = 5
+    IN_EVT_PP            = 6
+    IN_EVT_CP            = 7
+
+    IN_PARAM_ANY         = 0        // Parameters for In-Ch, In-Num, In-Val
+    IN_PARAM_FIX         = 1
+    IN_PARAM_RANGE_PLUS  = 2
+    IN_PARAM_RANGE_MINUS = 3
+    IN_PARAM_NOT_0       = 4
+
+    // Out fields
+    OUT_EVT_THRU         = 0        // Parameters for Out-Evt     
+    OUT_EVT_NOTE         = 1
+    OUT_EVT_CC           = 2
+    OUT_EVT_PC           = 3
+    OUT_EVT_PB           = 4
+    OUT_EVT_PP           = 5
+    OUT_EVT_CP           = 6
+
+    OUT_CHAN_THRU        = 0        // Parameters for Out-Ch
+    OUT_CHAN_FIX         = 1
+    OUT_CHAN_ADD         = 2
+    OUT_CHAN_SUB         = 3
+    OUT_CHAN_INC         = 4
+    OUT_CHAN_DEC         = 5
+    OUT_CHAN_MEANDER     = 6
+    OUT_CHAN_RND         = 7
+    NUM_TOOLS_CHAN       = 8
+
+    OUT_NUM_THRU         = 0        // Parameters for Out-Num
+    OUT_NUM_FIX          = 1  
+    OUT_NUM_ADD          = 2
+    OUT_NUM_SUB          = 3
+    OUT_NUM_INC          = 4
+    OUT_NUM_DEC          = 5
+    OUT_NUM_MEANDER      = 6
+    OUT_NUM_SCALE        = 7
+    OUT_NUM_CURVE        = 8
+    OUT_NUM_INV          = 9      
+    OUT_NUM_RND          = 10
+    OUT_NUM_VAL          = 11
+    NUM_TOOLS_NUM        = 12
+
+    OUT_VAL_THRU         = 0        // Parameters for Out-Val
+    OUT_VAL_FIX          = 1   
+    OUT_VAL_ADD          = 2
+    OUT_VAL_SUB          = 3
+    OUT_VAL_INC          = 4
+    OUT_VAL_DEC          = 5
+    OUT_VAL_MEANDER      = 6
+    OUT_VAL_SCALE        = 7
+    OUT_VAL_CURVE        = 8
+    OUT_VAL_INV          = 9      
+    OUT_VAL_QUANT        = 10
+    OUT_VAL_RND          = 11
+    OUT_VAL_NUM          = 12
+    OUT_VAL_GATE         = 13
+    OUT_VAL_LATCH        = 14
+    NUM_TOOLS_VAL        = 15  
+
+    OUT_DROP_NEVER       = 0
+    OUT_DROP_PLUS        = 1
+    OUT_DROP_MINUS       = 2
+    OUT_DROP_RND         = 3
+
+    SCALE_STEP           = 0
+    SCALE_QUANTIZE       = 1
+    IDX_CUSTOM_SCALE     = 26
+    PAD_MAP              = [8, 1, 9, 2, 10, 11, 4, 12, 5, 13, 6, 14]   // Lookup for the pads on PAGE_SCALE
+
+    HOLD_STATE_OFF       = 0            // note hold
+    HOLD_STATE_LATCH     = 1
+    HOLD_STATE_CAPTURE   = 2
+
+    NOTE_STATE_OFF       = 0
+    NOTE_STATE_ON        = 1
+    NOTE_STATE_HOLD      = 2
+
+    _STATE               = 0           // access constants for noteState-struct
+    _PREV                = 1
+    _INDEX               = 2
+    _CHAN                = 3
+    _NUM                 = 4
+
+    NUM_SLOTS            = 8
+    NUM_SCALES           = 27
+    
+    KNOB_SLOT            = 0            // knobs
+    KNOB_IN_EVT          = 1
+    KNOB_IN_CHAN         = 2
+    KNOB_IN_NUM          = 3
+    KNOB_IN_VAL          = 4
+    KNOB_IN_MODE         = 6
+    KNOB_MENU            = 7
+    KNOB_IN_LO           = 8
+    KNOB_IN_HI           = 9
+    KNOB_IN_FIX          = 10
+
+    KNOB_OUT_EVT         = 12
+    KNOB_OUT_CHAN        = 13
+    KNOB_OUT_NUM         = 14
+    KNOB_OUT_VAL         = 15
+    KNOB_OUT_DROP        = 17
+    KNOB_OUT_SCALE       = 18
+    KNOB_OUT_LO          = 19
+    KNOB_OUT_HI          = 20
+    KNOB_OUT_FIX         = 21
+
+    KNOB_EDIT_SCALE      = 0
+
+    PAGE_MAIN            = 0        // Mozaic pages
+    PAGE_SCALE           = 1
+
+    MIDI_NOTE_ON         = 144      // MIDI constants
+    MIDI_NOTE_OFF        = 128
+    MIDI_CC              = 176
+    MIDI_PC              = 192
+    MIDI_PB              = 224
+    MIDI_PP              = 160
+    MIDI_CP              = 208
+
+    
+    IN_EVT_MAP                 = []
+    IN_EVT_MAP[MIDI_NOTE_ON]   = IN_EVT_NOTE
+    IN_EVT_MAP[MIDI_NOTE_OFF]  = IN_EVT_NOTE
+    IN_EVT_MAP[MIDI_CC]        = IN_EVT_CC
+    IN_EVT_MAP[MIDI_PC]        = IN_EVT_PC
+    IN_EVT_MAP[MIDI_PB]        = IN_EVT_PB
+    IN_EVT_MAP[MIDI_PP]        = IN_EVT_PP
+    IN_EVT_MAP[MIDI_CP]        = IN_EVT_CP
+
+    OUT_EVT_MAP                = []
+    OUT_EVT_MAP[MIDI_NOTE_ON]  = OUT_EVT_NOTE
+    OUT_EVT_MAP[MIDI_NOTE_OFF] = OUT_EVT_NOTE
+    OUT_EVT_MAP[MIDI_CC]       = OUT_EVT_CC
+    OUT_EVT_MAP[MIDI_PC]       = OUT_EVT_PC
+    OUT_EVT_MAP[MIDI_PB]       = OUT_EVT_PB
+    OUT_EVT_MAP[MIDI_PP]       = OUT_EVT_PP
+    OUT_EVT_MAP[MIDI_CP]       = OUT_EVT_CP
+
+    OUT_CMD_MAP                = []
+    OUT_CMD_MAP[OUT_EVT_NOTE]  = MIDI_NOTE_ON
+    OUT_CMD_MAP[OUT_EVT_CC]    = MIDI_CC
+    OUT_CMD_MAP[OUT_EVT_PC]    = MIDI_PC
+    OUT_CMD_MAP[OUT_EVT_PB]    = MIDI_PB
+    OUT_CMD_MAP[OUT_EVT_PP]    = MIDI_PP
+    OUT_CMD_MAP[OUT_EVT_CP]    = MIDI_CP
+
+    GATE_CLOSED = 0                         // Gate behavior
+    GATE_OPEN   = 1
+
+    LOG_EVENTS  = [MIDI_NOTE_ON, MIDI_NOTE_OFF, MIDI_CC, MIDI_PC, MIDI_PB]
+@End
+
+
